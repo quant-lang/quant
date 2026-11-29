@@ -1,0 +1,39 @@
+load "std::io";
+load "std::arena";
+
+using std::io;
+
+enum NodeType {
+    LITERAL,
+    BINOP,
+    UNARY
+};
+
+struct Node {
+    NodeType type;
+};
+
+dynamic {
+    mut std::arena::Region arena;
+
+    @onbegin void init() {
+        arena = std::arena::_create(65536);
+    }
+
+    @onend void done() {
+        arena.destroy();
+    }
+}
+
+i32 main() {
+    mut *Node node = arena.buf(sizeof(Node)) as! *Node;
+    node.type = NodeType::LITERAL;
+
+    if (node.type != NodeType::LITERAL) {
+        println("BAD global struct assignment");
+        return 1;
+    }
+
+    println("dynamic struct global OK");
+    return 0;
+}

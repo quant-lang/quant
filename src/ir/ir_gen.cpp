@@ -2073,8 +2073,23 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
                 );
                 auto git = global_ids.find(qname);
                 if (git != global_ids.end()) {
-                    const uint32_t v = gen_expr_as(*node.value, symbol_type(*sym));
-                    emit(IRStoreGlobal{ git->second, v });
+                    const ast::Type* type = canonicalize_ir_type(ctx, symbol_type(*sym));
+                    const uint32_t v = gen_expr_as(*node.value, type);
+                    if (type && type->kind == ast::TypeKind::Struct) {
+                        // Globals hold struct data inline (see register_global),
+                        // while struct expressions evaluate to a pointer to the
+                        // value. Copy every qword into the global instead of
+                        // writing the source address into its first field.
+                        const uint32_t dst = new_reg();
+                        emit(IRLoadGlobalAddr{ dst, git->second });
+                        for (uint32_t offset : struct_flat_offsets(type, ctx)) {
+                            const uint32_t part = new_reg();
+                            emit(IRGetField{ part, v, offset });
+                            emit(IRSetField{ dst, part, offset });
+                        }
+                    } else {
+                        emit(IRStoreGlobal{ git->second, v });
+                    }
                     return v;
                 }
 
