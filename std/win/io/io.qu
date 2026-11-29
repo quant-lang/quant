@@ -138,7 +138,7 @@ std::string::string readln() {
     if (r > 0) {
         n = r as u64;
         if (input_buf[n - 1] == '\n') n--;
-        if ((n > 0) && (input_buf[n - 1] == '\r')) n--; m
+        if ((n > 0) && (input_buf[n - 1] == '\r')) n--; 
     }
     return std::string::makestr_len(input_buf, n);
 }
