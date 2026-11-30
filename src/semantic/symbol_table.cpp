@@ -1,14 +1,64 @@
 #include "quant/semantic/symbol_table.h"
 #include "utils/logger.h"
 #include "quant/support/compiler_context.h"
+#include "quant/support/type_context.h"
 
 
+#include <algorithm>
 #include <type_traits>
 #include <utility>
 
 using namespace utils::logger;
 
 namespace quant::symb_t {
+
+    namespace {
+        bool same_signature(const std::vector<const ast::Type*>& a,
+                            const std::vector<const ast::Type*>& b) {
+            if (a.size() != b.size()) return false;
+            for (size_t i = 0; i < a.size(); ++i) {
+                if (!types::types_equal(a[i], b[i])) return false;
+            }
+            return true;
+        }
+    }
+
+    const FuncOverload* find_overload(const FuncSymbol& fs,
+                                      const std::vector<const ast::Type*>& arg_types) {
+        for (const auto& ov : fs.overloads) {
+            if (same_signature(ov.arg_types, arg_types)) return &ov;
+        }
+        return nullptr;
+    }
+
+    FuncOverload* find_overload(FuncSymbol& fs,
+                                const std::vector<const ast::Type*>& arg_types) {
+        for (auto& ov : fs.overloads) {
+            if (same_signature(ov.arg_types, arg_types)) return &ov;
+        }
+        return nullptr;
+    }
+
+    const FuncOverload* find_overload_by_ir_name(const FuncSymbol& fs, const std::string& ir_name) {
+        if (ir_name.empty()) return nullptr;
+        for (const auto& ov : fs.overloads) {
+            if (ov.ir_name == ir_name) return &ov;
+        }
+        return nullptr;
+    }
+
+    const FuncOverload* primary_overload(const Symbol& sym) {
+        const auto* fs = std::get_if<FuncSymbol>(&sym.data);
+        if (!fs || fs->overloads.empty()) return nullptr;
+        return &fs->overloads.front();
+    }
+
+    FuncOverload* primary_overload(Symbol& sym) {
+        auto* fs = std::get_if<FuncSymbol>(&sym.data);
+        if (!fs || fs->overloads.empty()) return nullptr;
+        return &fs->overloads.front();
+    }
+
     SymbolTable::SymbolTable(memory::Arena& a) : arena(a){
         global_namespace = memory::make<Namespace>(arena);
 
@@ -126,65 +176,71 @@ namespace quant::symb_t {
             {}
         });
     }
-    bool SymbolTable::declare(const ast::FuncStmt& fn) {
-        FuncSymbol sym;
-
-        sym.return_type = fn.return_type;
-        sym.is_extern = fn.is_extern;
-        sym.is_defined = fn.body != nullptr;
-        sym.is_entry = fn.is_entry;
-        sym.func_decl = fn.body ? &fn : nullptr;
-
-        sym.arg_types.reserve(fn.args.size());
-
-        for (const auto& arg : fn.args) {
-            sym.arg_types.push_back(arg.type);
+    Symbol* SymbolTable::lookup_in_current_container(const std::string& name) {
+        if (!scopes.empty()) {
+            auto it = scopes.back().find(name);
+            return it == scopes.back().end() ? nullptr : &it->second;
         }
 
-        auto* existing = lookup(fn.name);
+        auto it = current_namespace->symbols.find(name);
+        return it == current_namespace->symbols.end() ? nullptr : it->second;
+    }
 
-        if (existing) {
-            auto* fs = std::get_if<FuncSymbol>(&existing->data);
+    bool SymbolTable::declare_function_impl(const std::string& name, const ast::FuncStmt& fn) {
+        FuncOverload candidate;
 
-            if (!fs) {
+        candidate.return_type = fn.return_type;
+        candidate.is_extern = fn.is_extern;
+        candidate.is_defined = fn.body != nullptr;
+        candidate.is_entry = fn.is_entry;
+        candidate.func_decl = fn.body ? &fn : nullptr;
+        candidate.attributes = fn.attributes;
+
+        candidate.arg_types.reserve(fn.args.size());
+        for (const auto& arg : fn.args) {
+            candidate.arg_types.push_back(arg.type);
+        }
+
+        Symbol* existing = lookup_in_current_container(name);
+
+        if (!existing) {
+            Symbol sym{name, FuncSymbol{{std::move(candidate)}}, fn.attributes};
+            return declare_symbol(name, std::move(sym));
+        }
+
+        auto* fs = std::get_if<FuncSymbol>(&existing->data);
+        if (!fs || fs->overloads.empty()) {
+            // A function cannot share its name with a variable/struct/enum.
+            return false;
+        }
+
+        if (auto* ov = find_overload(*fs, candidate.arg_types)) {
+            // Same signature: this is either a duplicate definition or the
+            // definition following a forward declaration.
+            if (!types::types_equal(ov->return_type, candidate.return_type)) {
                 return false;
             }
-
-            // signature check
-            if (fs->arg_types.size() != sym.arg_types.size()) {
+            if (ov->is_defined && candidate.is_defined) {
                 return false;
             }
-
-            for (size_t i = 0; i < fs->arg_types.size(); ++i) {
-                if (fs->arg_types[i] != sym.arg_types[i]) {
-                    return false;
-                }
+            if (!ov->is_defined && candidate.is_defined) {
+                ov->is_defined = true;
+                ov->is_extern = candidate.is_extern;
+                ov->is_entry = candidate.is_entry;
+                ov->func_decl = candidate.func_decl;
+                ov->attributes = candidate.attributes;
+                existing->attributes = candidate.attributes;
             }
-
-            if (fs->return_type != sym.return_type) {
-                return false;
-            }
-
-            // duplicate definition
-            if (fs->is_defined && sym.is_defined) {
-                return false;
-            }
-
-            // upgrade forward decl -> definition
-            if (!fs->is_defined && sym.is_defined) {
-                fs->is_defined = true;
-                fs->func_decl = &fn;
-                existing->attributes = fn.attributes;
-            }
-
             return true;
         }
 
-        return declare_symbol(fn.name, Symbol{
-            fn.name,
-            sym,
-            fn.attributes
-        });
+        // Different signature: a new overload of the same name.
+        fs->overloads.push_back(std::move(candidate));
+        return true;
+    }
+
+    bool SymbolTable::declare(const ast::FuncStmt& fn) {
+        return declare_function_impl(fn.name, fn);
     }
 
     bool SymbolTable::declare(const ast::StructDecl& str) {
@@ -260,27 +316,7 @@ namespace quant::symb_t {
     }
 
     bool SymbolTable::declare_method(const std::string& struct_name, const ast::FuncStmt& fn) {
-        FuncSymbol sym;
-
-        sym.return_type = fn.return_type;
-        sym.is_extern = fn.is_extern;
-        sym.is_defined = fn.body != nullptr;
-        sym.is_entry = fn.is_entry;
-        sym.func_decl = fn.body ? &fn : nullptr;
-
-        sym.arg_types.reserve(fn.args.size());
-
-        for (const auto& arg : fn.args) {
-            sym.arg_types.push_back(arg.type);
-        }
-
-        std::string qualified = struct_name + "::" + fn.name;
-
-        return declare_symbol(qualified, Symbol{
-            qualified,
-            sym,
-            fn.attributes
-        });
+        return declare_function_impl(struct_name + "::" + fn.name, fn);
     }
 
     bool SymbolTable::declare_struct(

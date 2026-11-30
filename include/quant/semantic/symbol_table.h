@@ -5,6 +5,7 @@
 #include <variant>
 #include <vector>
 #include <string>
+#include <optional>
 
 #include "quant/frontend/ast.h"
 #include "quant/support/alloc.h"
@@ -28,19 +29,24 @@ namespace quant::symb_t {
         const ast::Type* type;
         bool is_mut;
     };
-    struct FuncSymbol {
+    struct FuncOverload {
         std::vector<const ast::Type*> arg_types;
         const ast::Type* return_type;
 
-        bool is_extern;
-        bool is_defined;
-        bool is_entry;
+        bool is_extern = false;
+        bool is_defined = false;
+        bool is_entry = false;
 
-        // AST declaration of the function (used by the compile-time
-        // evaluator to interpret its body). nullptr for extern/forward
-        // declarations without a body. Forward declarations are upgraded to
-        // point at the definition when one is seen.
         const ast::FuncStmt* func_decl = nullptr;
+
+        // attributes of a specific overload (@export, @syscall, @private)
+        std::vector<ast::Attribute> attributes;
+
+        // Canonical name for the IR, resolve once
+        std::string ir_name;
+    };
+    struct FuncSymbol {
+        std::vector<FuncOverload> overloads;
     };
     struct StructSymbol {
         std::vector<std::string> field_names;
@@ -73,6 +79,16 @@ namespace quant::symb_t {
         std::vector<ast::Attribute> attributes;
         std::vector<std::string> owning_module;
     };
+
+    // Signature lookup helpers. All of them use structural type equality so
+    // the same signature written in two modules is recognised as one overload.
+    const FuncOverload* find_overload(const FuncSymbol& fs,
+                                      const std::vector<const ast::Type*>& arg_types);
+    FuncOverload* find_overload(FuncSymbol& fs,
+                                const std::vector<const ast::Type*>& arg_types);
+    const FuncOverload* find_overload_by_ir_name(const FuncSymbol& fs, const std::string& ir_name);
+    const FuncOverload* primary_overload(const Symbol& sym);
+    FuncOverload* primary_overload(Symbol& sym);
 
     struct Namespace {
         std::string name;
@@ -151,6 +167,11 @@ namespace quant::symb_t {
         ErrorBag* error_bag = nullptr;
         Namespace* global_namespace;
         Namespace* current_namespace = nullptr;
+
+        // Only the innermost lexical scope / current namespace: overloads of
+        // the same name must not merge across namespaces.
+        Symbol* lookup_in_current_container(const std::string& name);
+        bool declare_function_impl(const std::string& name, const ast::FuncStmt& fn);
 
         std::vector<std::unordered_map<std::string, Symbol>> scopes;
         std::vector<std::string> current_module_ns;

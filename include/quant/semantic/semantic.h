@@ -73,6 +73,10 @@ class SemanticAnalyzer {
         void analyze_dynamic_stmt(ast::DynamicStmt& d, const SourceLocation& loc);
         void analyze_attribute(const ast::Attribute& attribute, const attrs::AttributeTarget target, const SourceLocation& loc);
         void check_visibility(const symb_t::Symbol& sym, const std::string& context, const SourceLocation& loc);
+        void check_visibility(const symb_t::Symbol& sym,
+                              const std::vector<ast::Attribute>& attrs,
+                              const std::string& context,
+                              const SourceLocation& loc);
         void check_arg_guard(const ast::Expr* arg, const std::string& call_name);
         const ast::Type* analyze_method_call(const ast::CallExpr& call,
                                              const std::string& struct_name,

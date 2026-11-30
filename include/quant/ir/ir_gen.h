@@ -123,6 +123,14 @@ private:
     void emit(const IRInst& inst);
 
     IRBinaryOp map_op(ast::BinaryOp op);
+
+    // Overload support: single-signature functions keep their legacy qname so
+    // the precompiled stdlib ABI stays intact; real overloads get a dedicated
+    // mangled name recorded on the overload itself.
+    std::string function_ir_key(const std::string& qname, const ast::FuncStmt& fn);
+    const symb_t::FuncOverload* resolve_call_overload(const ast::CallExpr& node,
+                                                      symb_t::Symbol& sym);
+    uint32_t resolve_function_name(const std::string& name);
 };
 
 } // namespace quant::codegen

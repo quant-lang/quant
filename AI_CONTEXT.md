@@ -274,7 +274,11 @@ struct Counter {
 
 ### Overloading
 
-No function overloading by parameter types. Function signatures (name + argument types + return type) must be unique. Two declarations with the same name but different signatures is a compile error.
+Function and method overloading by parameter types is supported. Declarations with the same name but different argument types or argument counts become separate overloads. The return type is not an overload discriminator: same parameters with a different return type is a duplicate declaration error. A forward declaration and a later definition with the same parameters merge into one overload.
+
+Calls are resolved at compile time by ranking conversions: exact match, then unsuffixed literals/widening, then pointer/reference or `nullptr`-to-pointer conversions; an implicit struct literal takes its type from the selected overload. Calls with no matching overload or with two equally good overloads are compile errors. Visibility attributes are checked for the selected overload. Overloaded calls also work in `#` compile-time expressions and inside generic functions after instantiation.
+
+Operator overloading for structs is still not supported.
 
 ---
 
@@ -745,7 +749,7 @@ user stack top is `0x600000`.
 
 - **Do not add `self.` prefix in method bodies.** Struct fields are accessed directly by name inside methods.
 
-- **Do not assume operator overloading for structs.** `==`, `+`, etc. on struct values is not supported.
+- **Do not assume operator overloading for structs.** `==`, `+`, etc. on struct values is not supported. Function and method overloading is supported.
 
 - **Do not use integer types as array sizes in declarations.** Arrays are declared as pointers with `alloc`.
 

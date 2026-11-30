@@ -1,0 +1,116 @@
+i32 twice(i32 x) {
+    return x * 2;
+}
+
+f64 twice(f64 x) {
+    return x * 2.0;
+}
+
+i32 twice(i32 a, i32 b) {
+    return a + b;
+}
+
+struct Box {
+    i32 v;
+
+    i32 get() {
+        return v;
+    }
+
+    f64 get(f64 scale) {
+        return v as f64 * scale;
+    }
+};
+
+i32 label(Box b) {
+    return 1;
+}
+
+i32 label(&Box b) {
+    return 2;
+}
+
+i32 box_kind(Box b) {
+    return 3;
+}
+
+i32 box_kind(*Box b) {
+    return 4;
+}
+
+// Forward declarations must merge with the matching definitions below.
+i32 pick(i32 x);
+f64 pick(f64 x);
+
+i32 pick(i32 x) {
+    return x + 1;
+}
+
+f64 pick(f64 x) {
+    return x + 0.5;
+}
+
+T call_twice<T>(T x) {
+    return twice(x);
+}
+
+i32 at_compile_time(i32 x) {
+    return x + 10;
+}
+
+f64 at_compile_time(f64 x) {
+    return x + 0.25;
+}
+
+@entry i32 main() {
+    if (twice(21) != 42) {
+        return 1;
+    }
+    if (twice(1.5) != 3.0) {
+        return 2;
+    }
+    if (twice(2, 3) != 5) {
+        return 3;
+    }
+
+    @init mut Box b;
+    b.v = 7;
+    if (label(b) != 1 || label(&b) != 2) {
+        return 4;
+    }
+
+    *Box p = &b;
+    if (box_kind(b) != 3 || box_kind(p) != 4) {
+        return 5;
+    }
+
+    if (b.get() != 7) {
+        return 6;
+    }
+    if (b.get(2.0) != 14.0) {
+        return 7;
+    }
+    if (pick(1) != 2 || pick(1.0) != 1.5) {
+        return 8;
+    }
+
+    mut i32 c = #at_compile_time(1);
+    if (c != 11) {
+        return 9;
+    }
+    mut i32 d = #at_compile_time(1.0) as i32;
+    if (d != 1) {
+        return 10;
+    }
+
+    mut i32 e = call_twice<i32>(21);
+    if (e != 42) {
+        return 11;
+    }
+    mut f64 g = call_twice<f64>(1.5);
+    if (g != 3.0) {
+        return 12;
+    }
+
+    return 0;
+}

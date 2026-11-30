@@ -63,10 +63,12 @@ namespace quant {
 
         // Mangled name of an inferred generic call, keyed by enclosing function
         // and call node. The node is shared, so resolved_mangled_name is stale.
-        std::unordered_map<
-            std::string,
-            std::unordered_map<const ast::CallExpr*, std::string>
-        > generic_call_mangles;
+        std::unordered_map<std::string,std::unordered_map<const ast::CallExpr*, std::string>> generic_call_mangles;
+
+        // Like generic_call_mangles, but for overloaded non-generic calls.
+        std::unordered_map<std::string, std::unordered_map<const ast::CallExpr*, std::string>> overload_call_names;
+
+        std::unordered_set<std::string> overloaded_function_names;
 
         // Concrete generic struct names whose methods were already monomorphized
         // (e.g. "Box$4"), so lazy method instantiation is idempotent.

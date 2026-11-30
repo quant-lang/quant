@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cmath>
 #include <algorithm>
+#include <limits>
 #include <set>
 
 #include "utils/logger.h"
@@ -178,27 +179,7 @@ bool block_terminates(const ast::Block* block) {
     return false;
 }
 
-bool types_equal(const ast::Type* a, const ast::Type* b) {
-    if (a == b) return true;
-    if (!a || !b) return false;
-
-    if (a->kind != b->kind) return false;
-
-    if (a->kind == ast::TypeKind::Struct) {
-        return a->struct_name == b->struct_name;
-    }
-    if (a->kind == ast::TypeKind::Enum) {
-        return a->struct_name == b->struct_name;
-    }
-    if (a->kind == ast::TypeKind::Pointer){
-        return types_equal(a->pointed, b->pointed);
-    }
-    if (a->kind == ast::TypeKind::Reference){
-        return types_equal(a->pointed, b->pointed);
-    }
-
-    return true;
-}
+using quant::types::types_equal;
 
 bool is_numeric_kind(ast::TypeKind k) {
     return k >= TypeKind::I8 && k <= TypeKind::F64;
@@ -512,6 +493,147 @@ bool is_assignable(const ast::Type* to, const ast::Type* from) {
         return types_equal(from->pointed, to);
 
     return false;
+}
+
+std::string canonical_symbol_qname(const symb_t::Symbol& sym,
+                                   const std::vector<std::string>& path) {
+    std::vector<std::string> parts = path;
+    const bool already_qualified = parts.size() >= sym.owning_module.size()
+        && std::equal(sym.owning_module.begin(), sym.owning_module.end(), parts.begin());
+    if (!sym.owning_module.empty() && !already_qualified) {
+        parts.insert(parts.begin(), sym.owning_module.begin(), sym.owning_module.end());
+    }
+    return support::join_namespace(parts);
+}
+
+void mark_overloaded_function(quant::CompilerContext& ctx,
+                              const symb_t::Symbol& sym,
+                              const std::vector<std::string>& path) {
+    const auto* fs = std::get_if<symb_t::FuncSymbol>(&sym.data);
+    if (!fs || fs->overloads.size() <= 1) return;
+    ctx.overloaded_function_names.insert(canonical_symbol_qname(sym, path));
+}
+
+std::string overload_ir_name(quant::CompilerContext& ctx,
+                             const symb_t::FuncOverload& ov,
+                             const std::string& qname) {
+    ctx.overloaded_function_names.insert(qname);
+    auto& mutable_ov = const_cast<symb_t::FuncOverload&>(ov);
+    if (mutable_ov.ir_name.empty()) {
+        mutable_ov.ir_name = ctx.types.mangle_overload_name(qname, mutable_ov.arg_types);
+    }
+    return mutable_ov.ir_name;
+}
+
+void record_overload_choice(quant::CompilerContext& ctx,
+                            const std::string& current_function_name,
+                            const ast::CallExpr& call,
+                            const std::string& ir_name) {
+    const_cast<ast::CallExpr&>(call).resolved_overload_name = ir_name;
+    if (!current_function_name.empty()) {
+        ctx.overload_call_names[current_function_name][&call] = ir_name;
+    }
+}
+
+// Cost of using `from` where `to` is expected. Lower is better; -1 means
+// the conversion is not legal. Exact matches beat numeric widening, which in
+// turn beats the pointer/reference interop conversions.
+int overload_conversion_rank(const Type* to, const Type* from, const ast::Expr* arg) {
+    if (types_equal(to, from)) return 0;
+    if (!to || !from) return -1;
+
+    // Unsuffixed literals adopt a fitting integer/float parameter type.
+    if (is_numeric_kind(to->kind) && arg) {
+        if (is_int_literal(arg) && !has_explicit_suffix(arg)) {
+            auto lit = int_literal_info(arg);
+            if (lit && int_literal_fits(*lit, to->kind)) return 1;
+        }
+        if (is_float_literal(arg) && (to->kind == TypeKind::F32 || to->kind == TypeKind::F64))
+            return 1;
+    }
+    if (can_widen(to, from)) return 1;
+
+    auto is_ptr_like = [](TypeKind k) {
+        return k == TypeKind::Pointer || k == TypeKind::Reference;
+    };
+    if (from->kind == TypeKind::NullPtr) return to->kind == TypeKind::Pointer ? 2 : -1;
+    if (to->kind == TypeKind::NullPtr) return -1;
+    if (is_ptr_like(to->kind) && is_ptr_like(from->kind)
+        && types_equal(to->pointed, from->pointed)) {
+        return 2;
+    }
+    if (to->kind == TypeKind::Reference && from->kind != TypeKind::Reference
+        && types_equal(to->pointed, from)) {
+        return 2;
+    }
+    if (from->kind == TypeKind::Reference && to->kind != TypeKind::Reference
+        && types_equal(from->pointed, to)) {
+        return 2;
+    }
+    return -1;
+}
+
+const symb_t::FuncOverload* select_overload(
+    const symb_t::FuncSymbol& fs,
+    const std::vector<const Type*>& arg_types,
+    const std::vector<bool>& deferred,
+    const ast::CallExpr& call,
+    quant::CompilerContext& ctx,
+    const std::string& call_name,
+    const SourceLocation& loc
+) {
+    const symb_t::FuncOverload* best = nullptr;
+    int best_score = std::numeric_limits<int>::max();
+    int best_count = 0;
+
+    for (const auto& ov : fs.overloads) {
+        if (ov.arg_types.size() != arg_types.size()) continue;
+
+        int score = 0;
+        bool viable = true;
+        for (size_t i = 0; i < arg_types.size(); ++i) {
+            if (deferred[i]) {
+                const Type* param = ov.arg_types[i];
+                if (!param || param->kind != TypeKind::Struct) {
+                    viable = false;
+                    break;
+                }
+                score += 2; // implicit struct literal needs its type from here
+                continue;
+            }
+            const int rank = overload_conversion_rank(ov.arg_types[i], arg_types[i], call.args[i]);
+            if (rank < 0) {
+                viable = false;
+                break;
+            }
+            score += rank;
+        }
+        if (!viable) continue;
+
+        if (score < best_score) {
+            best = &ov;
+            best_score = score;
+            best_count = 1;
+        } else if (score == best_score) {
+            ++best_count;
+        }
+    }
+
+    if (!best) {
+        ctx.errors.add(loc, "No matching overload for call to '" + call_name + "'");
+        return nullptr;
+    }
+    if (best_count > 1) {
+        ctx.errors.add(loc, "Ambiguous overloaded call to '" + call_name + "'");
+        return nullptr;
+    }
+    return best;
+}
+
+bool inference_is_deferred(const ast::Expr* arg) {
+    const auto* si = arg ? std::get_if<ast::StructInitExpr>(&arg->kind) : nullptr;
+    return si && (!si->type_ref
+                  || !std::holds_alternative<ast::TypeExpr>(si->type_ref->kind));
 }
 
 bool infer_generic_params(
@@ -1173,6 +1295,11 @@ void SemanticAnalyzer::collect_declarations(const std::vector<ast::Stmt*>& stmts
                         ctx.errors.add(stmt->loc, "Function redeclaration: " + fn.name);
                         return;
                     }
+                    if (auto* sym = ctx.symbols.lookup(fn.name)) {
+                        std::vector<std::string> fn_path = namespace_path;
+                        fn_path.push_back(fn.name);
+                        mark_overloaded_function(ctx, *sym, fn_path);
+                    }
                 }
             },
             [&](const ast::StructDecl& str) {
@@ -1225,10 +1352,17 @@ void SemanticAnalyzer::collect_declarations(const std::vector<ast::Stmt*>& stmts
                             arg.type = canonicalize_struct_type(arg.type);
                         }
                     }
-                    std::unordered_set<std::string> method_names;
+                    // Methods may be overloaded: identity is the full
+                    // signature, not just the method name.
+                    std::unordered_set<std::string> method_signatures;
                     for (const auto& value : str.fields) {
                         const auto* fn = std::get_if<ast::FuncStmt>(&value);
-                        if (fn && !method_names.insert(fn->name).second) {
+                        if (!fn) continue;
+                        std::vector<const Type*> arg_types;
+                        arg_types.reserve(fn->args.size());
+                        for (const auto& arg : fn->args) arg_types.push_back(arg.type);
+                        const std::string key = ctx.types.mangle_overload_name(fn->name, arg_types);
+                        if (!method_signatures.insert(key).second) {
                             ctx.errors.add(stmt->loc, "Method redeclaration: " + str.name +
                                                       "::" + fn->name);
                         }
@@ -1259,9 +1393,34 @@ void SemanticAnalyzer::collect_declarations(const std::vector<ast::Stmt*>& stmts
                         if (!msym) continue;
                         auto* fs = std::get_if<symb_t::FuncSymbol>(&msym->data);
                         if (!fs) continue;
-                        fs->return_type = canonicalize_struct_type(fn->return_type);
-                        for (auto& at : fs->arg_types) {
-                            at = canonicalize_struct_type(at);
+
+                        std::vector<std::string> method_path = namespace_path;
+                        method_path.push_back(str.name);
+                        method_path.push_back(fn->name);
+                        mark_overloaded_function(ctx, *msym, method_path);
+
+                        std::vector<const Type*> arg_types;
+                        arg_types.reserve(fn->args.size());
+                        for (const auto& arg : fn->args) arg_types.push_back(arg.type);
+
+                        for (auto& ov : fs->overloads) {
+                            // Prefer AST identity: the symbol was declared from
+                            // this very node, before its types were qualified.
+                            if (ov.func_decl != fn) {
+                                if (ov.arg_types.size() != arg_types.size()) continue;
+                                bool same = true;
+                                for (size_t i = 0; i < arg_types.size(); ++i) {
+                                    if (!types_equal(ov.arg_types[i], arg_types[i])) {
+                                        same = false;
+                                        break;
+                                    }
+                                }
+                                if (!same) continue;
+                            }
+                            ov.return_type = canonicalize_struct_type(fn->return_type);
+                            for (auto& at : ov.arg_types) {
+                                at = canonicalize_struct_type(at);
+                            }
                         }
                     }
                     // Also register in TypeContext so type_size can find fields cross-module
@@ -2126,9 +2285,12 @@ void SemanticAnalyzer::analyze_using(const ast::UsingStmt& us, const SourceLocat
     }
 }
 
-void SemanticAnalyzer::check_visibility(const symb_t::Symbol& sym, const std::string& context,
-                                        const SourceLocation& loc) {
-    if (has_attr(sym.attributes, "private") && sym.owning_module != module_namespace) {
+void SemanticAnalyzer::check_visibility(const symb_t::Symbol& sym, const std::string& context, const SourceLocation& loc) {
+    check_visibility(sym, sym.attributes, context, loc);
+}
+
+void SemanticAnalyzer::check_visibility(const symb_t::Symbol& sym, const std::vector<ast::Attribute>& attrs, const std::string& context, const SourceLocation& loc) {
+    if (has_attr(attrs, "private") && sym.owning_module != module_namespace) {
         ctx.errors.add(loc, "Cannot access private symbol '" + sym.name + "' from " + context);
         return;
     }
@@ -2388,15 +2550,22 @@ void SemanticAnalyzer::instantiate_generic_methods(
         }
         const Type* ret = qualify_struct(method.return_type);
 
-        symb_t::FuncSymbol fs;
-        fs.arg_types = arg_types;
-        fs.return_type = ret;
-        fs.is_extern = false;
-        fs.is_defined = true;
-        fs.is_entry = false;
+        symb_t::FuncOverload ov;
+        ov.arg_types = arg_types;
+        ov.return_type = ret;
+        ov.is_extern = false;
+        ov.is_defined = true;
+        ov.is_entry = false;
+        ov.func_decl = &method;
+        ov.attributes = method.attributes;
+        symb_t::FuncSymbol fs{{std::move(ov)}};
         ctx.symbols.declare_symbol_in_namespace(
-            ns_path, mpath.back(), symb_t::Symbol{ mpath.back(), fs, method.attributes }
+            ns_path, mpath.back(), symb_t::Symbol{ mpath.back(), std::move(fs), method.attributes }
         );
+        if (auto* ns = ctx.symbols.resolve_namespace(ns_path)) {
+            auto it = ns->symbols.find(mpath.back());
+            if (it != ns->symbols.end()) mark_overloaded_function(ctx, *it->second, mpath);
+        }
 
         if (auto* s_sym = lookup_struct(ctx, struct_name)) {
             if (auto* ss = std::get_if<symb_t::StructSymbol>(&s_sym->data)) {
@@ -2467,44 +2636,76 @@ const ast::Type* SemanticAnalyzer::analyze_method_call(const ast::CallExpr& call
         return nullptr;
     }
 
-    check_visibility(*sym, module_namespace.empty() ? "::" : support::join_namespace(module_namespace),
-                     loc);
-
-    auto* fn = std::get_if<symb_t::FuncSymbol>(&sym->data);
-    if (!fn) {
+    auto* fs = std::get_if<symb_t::FuncSymbol>(&sym->data);
+    if (!fs || fs->overloads.empty()) {
         ctx.errors.add(loc, "Callee is not a function: " + qualified);
         return nullptr;
     }
 
-    // The receiver is implicit; arg_types holds only the explicit arguments.
-    if (fn->arg_types.size() != call.args.size()) {
-        ctx.errors.add(loc, "Argument count mismatch in method call to '" + qualified +
-                            "': expected " + std::to_string(fn->arg_types.size()) +
-                            ", got " + std::to_string(call.args.size()));
-        return nullptr;
+    const symb_t::FuncOverload* ov = nullptr;
+    std::vector<const Type*> arg_types(call.args.size(), nullptr);
+    std::vector<bool> deferred(call.args.size(), false);
+
+    if (fs->overloads.size() == 1) {
+        ov = &fs->overloads.front();
+        if (ov->arg_types.size() != call.args.size()) {
+            ctx.errors.add(loc, "Argument count mismatch in method call to '" + qualified +
+                                "': expected " + std::to_string(ov->arg_types.size()) +
+                                ", got " + std::to_string(call.args.size()));
+            return nullptr;
+        }
+        for (size_t i = 0; i < call.args.size(); ++i) {
+            apply_struct_init_expected(call.args[i], ov->arg_types[i]);
+            arg_types[i] = call.args[i] ? analyze_expr(call.args[i]) : nullptr;
+            if (!arg_types[i]) return nullptr;
+        }
+    } else {
+        for (size_t i = 0; i < call.args.size(); ++i) {
+            deferred[i] = inference_is_deferred(call.args[i]);
+            if (deferred[i]) continue;
+            arg_types[i] = call.args[i] ? analyze_expr(call.args[i]) : nullptr;
+            if (!arg_types[i]) return nullptr;
+        }
+
+        ov = select_overload(*fs, arg_types, deferred, call, ctx, qualified, loc);
+        if (!ov) return nullptr;
+
+        for (size_t i = 0; i < call.args.size(); ++i) {
+            if (!deferred[i]) continue;
+            apply_struct_init_expected(call.args[i], ov->arg_types[i]);
+            arg_types[i] = call.args[i] ? analyze_expr(call.args[i]) : nullptr;
+            if (!arg_types[i]) return nullptr;
+        }
     }
 
+    check_visibility(*sym, ov->attributes,
+                     module_namespace.empty() ? "::" : support::join_namespace(module_namespace),
+                     loc);
+
+    if (fs->overloads.size() > 1) {
+        const std::string qname = canonical_symbol_qname(*sym, path);
+        const std::string ir_name = overload_ir_name(ctx, *ov, qname);
+        record_overload_choice(ctx, current_function_name, call, ir_name);
+    }
+
+    // The receiver is implicit; arg_types holds only the explicit arguments.
     for (size_t i = 0; i < call.args.size(); ++i) {
         ast::Expr* arg = call.args[i];
-        apply_struct_init_expected(arg, fn->arg_types[i]);
-        const ast::Type* arg_type = arg ? analyze_expr(arg) : nullptr;
-        if (!arg_type) return nullptr;
-
         check_arg_guard(arg, qualified);
 
-        AssignCheck chk = check_assignable_value(ctx, fn->arg_types[i], arg);
+        AssignCheck chk = check_assignable_value(ctx, ov->arg_types[i], arg);
         const std::string context = "argument " + std::to_string(i + 1) +
                                     " in method call to '" + qualified + "'";
         if (chk == AssignCheck::NullPtrToReference) return nullptr; // already reported
         const SourceLocation arg_loc = arg ? arg->loc : loc;
         if (chk == AssignCheck::LiteralOutOfRange)
-            ctx.errors.add(arg_loc, literal_range_error(context, ctx, fn->arg_types[i], arg_type));
+            ctx.errors.add(arg_loc, literal_range_error(context, ctx, ov->arg_types[i], arg_types[i]));
         else if (chk != AssignCheck::Ok)
-            ctx.errors.add(arg_loc, type_mismatch_error(context, ctx, fn->arg_types[i], arg_type));
+            ctx.errors.add(arg_loc, type_mismatch_error(context, ctx, ov->arg_types[i], arg_types[i]));
         if (chk != AssignCheck::Ok) return nullptr;
     }
 
-    return fn->return_type;
+    return ov->return_type;
 }
 
 const ast::Type* SemanticAnalyzer::resolve_lvalue(ast::Expr* expr, const SourceLocation& loc) {
@@ -3145,16 +3346,17 @@ const ast::Type* SemanticAnalyzer::analyze_call(const ast::CallExpr& call,
             const Type* concrete_return = qualify_struct(generic_def->return_type);
 
             // Create and register the concrete function symbol
-            symb_t::FuncSymbol concrete_fn_sym;
-            concrete_fn_sym.arg_types = concrete_arg_types;
-            concrete_fn_sym.return_type = concrete_return;
-            concrete_fn_sym.is_extern = generic_def->body == nullptr;
-            concrete_fn_sym.is_defined = generic_def->body != nullptr;
-            concrete_fn_sym.is_entry = false;
+            symb_t::FuncOverload concrete_ov;
+            concrete_ov.arg_types = concrete_arg_types;
+            concrete_ov.return_type = concrete_return;
+            concrete_ov.is_extern = generic_def->body == nullptr;
+            concrete_ov.is_defined = generic_def->body != nullptr;
+            concrete_ov.is_entry = false;
+            concrete_ov.attributes = generic_def->attributes;
 
             ctx.symbols.declare_symbol(mangled, symb_t::Symbol{
                 mangled,
-                concrete_fn_sym,
+                symb_t::FuncSymbol{{std::move(concrete_ov)}},
                 {}
             });
             ctx.generic_return_types[mangled] = concrete_return;
@@ -3213,7 +3415,7 @@ const ast::Type* SemanticAnalyzer::analyze_call(const ast::CallExpr& call,
             return nullptr;
         }
 
-        auto* concrete_fn = std::get_if<symb_t::FuncSymbol>(&concrete_sym->data);
+        const auto* concrete_fn = symb_t::primary_overload(*concrete_sym);
         if (!concrete_fn) {
             ctx.errors.add(loc, "Invalid concrete function symbol: " + mangled);
             return nullptr;
@@ -3266,43 +3468,74 @@ const ast::Type* SemanticAnalyzer::analyze_call(const ast::CallExpr& call,
         return nullptr;
     }
 
-    check_visibility(*sym, support::join_namespace(path), loc);
-
-    auto* fn = std::get_if<symb_t::FuncSymbol>(&sym->data);
-    if (!fn) {
+    auto* fs = std::get_if<symb_t::FuncSymbol>(&sym->data);
+    if (!fs || fs->overloads.empty()) {
         ctx.errors.add(loc, "Callee is not a function: " + support::join_namespace(path));
         return nullptr;
     }
 
-    if (fn->arg_types.size() != call.args.size()) {
-        ctx.errors.add(loc, "Argument count mismatch in call to '" +
-                            support::join_namespace(path) + "': expected " +
-                            std::to_string(fn->arg_types.size()) + ", got " +
-                            std::to_string(call.args.size()));
-        return nullptr;
+    const std::string call_name = support::join_namespace(path);
+    const symb_t::FuncOverload* ov = nullptr;
+    std::vector<const Type*> arg_types(call.args.size(), nullptr);
+    std::vector<bool> deferred(call.args.size(), false);
+
+    if (fs->overloads.size() == 1) {
+        ov = &fs->overloads.front();
+        if (ov->arg_types.size() != call.args.size()) {
+            ctx.errors.add(loc, "Argument count mismatch in call to '" + call_name +
+                                "': expected " + std::to_string(ov->arg_types.size()) +
+                                ", got " + std::to_string(call.args.size()));
+            return nullptr;
+        }
+        for (size_t i = 0; i < call.args.size(); ++i) {
+            apply_struct_init_expected(call.args[i], ov->arg_types[i]);
+            arg_types[i] = call.args[i] ? analyze_expr(call.args[i]) : nullptr;
+            if (!arg_types[i]) return nullptr;
+        }
+    } else {
+        for (size_t i = 0; i < call.args.size(); ++i) {
+            deferred[i] = inference_is_deferred(call.args[i]);
+            if (deferred[i]) continue;
+            arg_types[i] = call.args[i] ? analyze_expr(call.args[i]) : nullptr;
+            if (!arg_types[i]) return nullptr;
+        }
+
+        ov = select_overload(*fs, arg_types, deferred, call, ctx, call_name, loc);
+        if (!ov) return nullptr;
+
+        for (size_t i = 0; i < call.args.size(); ++i) {
+            if (!deferred[i]) continue;
+            apply_struct_init_expected(call.args[i], ov->arg_types[i]);
+            arg_types[i] = call.args[i] ? analyze_expr(call.args[i]) : nullptr;
+            if (!arg_types[i]) return nullptr;
+        }
+    }
+
+    check_visibility(*sym, ov->attributes, call_name, loc);
+
+    if (fs->overloads.size() > 1) {
+        const std::string qname = canonical_symbol_qname(*sym, path);
+        const std::string ir_name = overload_ir_name(ctx, *ov, qname);
+        record_overload_choice(ctx, current_function_name, call, ir_name);
     }
 
     for (size_t i = 0; i < call.args.size(); ++i) {
         ast::Expr* arg = call.args[i];
-        apply_struct_init_expected(arg, fn->arg_types[i]);
-        const ast::Type* arg_type = arg ? analyze_expr(arg) : nullptr;
-        if (!arg_type) return nullptr;
+        check_arg_guard(arg, call_name);
 
-        check_arg_guard(arg, support::join_namespace(path));
-
-        AssignCheck chk = check_assignable_value(ctx, fn->arg_types[i], arg);
+        AssignCheck chk = check_assignable_value(ctx, ov->arg_types[i], arg);
         const std::string context = "argument " + std::to_string(i + 1) +
-                                    " in call to '" + support::join_namespace(path) + "'";
+                                    " in call to '" + call_name + "'";
         if (chk == AssignCheck::NullPtrToReference) return nullptr; // already reported
         const SourceLocation arg_loc = arg ? arg->loc : loc;
         if (chk == AssignCheck::LiteralOutOfRange)
-            ctx.errors.add(arg_loc, literal_range_error(context, ctx, fn->arg_types[i], arg_type));
+            ctx.errors.add(arg_loc, literal_range_error(context, ctx, ov->arg_types[i], arg_types[i]));
         else if (chk != AssignCheck::Ok)
-            ctx.errors.add(arg_loc, type_mismatch_error(context, ctx, fn->arg_types[i], arg_type));
+            ctx.errors.add(arg_loc, type_mismatch_error(context, ctx, ov->arg_types[i], arg_types[i]));
         if (chk != AssignCheck::Ok) return nullptr;
     }
 
-    return fn->return_type;
+    return ov->return_type;
 }
 
 const ast::Type* SemanticAnalyzer::analyze_index(const ast::IndexExpr& n,
@@ -3470,8 +3703,14 @@ const ast::Type* SemanticAnalyzer::analyze_namespace(const ast::NamespaceExpr& n
     if (auto* vt = std::get_if<symb_t::VarSymbol>(&sym->data)) {
         return vt->type;
     }
-    if (auto* ft = std::get_if<symb_t::FuncSymbol>(&sym->data)) {
-        return ft->return_type;
+    if (const auto* ft = std::get_if<symb_t::FuncSymbol>(&sym->data)) {
+        if (ft->overloads.empty()) return nullptr;
+        if (ft->overloads.size() > 1) {
+            ctx.errors.add(loc, "Cannot use overloaded function '" +
+                                support::join_namespace(path) + "' as a value");
+            return nullptr;
+        }
+        return ft->overloads.front().return_type;
     }
     if (std::get_if<symb_t::StructSymbol>(&sym->data)) {
         return nullptr;

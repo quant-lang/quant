@@ -443,6 +443,49 @@ ast::TypeKind binary_common_kind(ast::TypeKind a, ast::TypeKind b) {
 IRGenerator::IRGenerator(CompilerContext& c)
     : ctx(c) {}
 
+std::string IRGenerator::function_ir_key(const std::string& qname, const ast::FuncStmt& fn) {
+    // The semantic pass records which canonical names are overloaded. Derive
+    // the IR name from the declaration itself so pre-collection and body
+    // generation always agree, regardless of symbol-table lookup context.
+    if (!ctx.overloaded_function_names.count(qname)) return qname;
+
+    std::vector<const ast::Type*> arg_types;
+    arg_types.reserve(fn.args.size());
+    for (const auto& arg : fn.args) arg_types.push_back(arg.type);
+    return ctx.types.mangle_overload_name(qname, arg_types);
+}
+
+const symb_t::FuncOverload* IRGenerator::resolve_call_overload(const ast::CallExpr& node,
+                                                               symb_t::Symbol& sym) {
+    auto* fs = std::get_if<symb_t::FuncSymbol>(&sym.data);
+    if (!fs || fs->overloads.empty()) return nullptr;
+    if (fs->overloads.size() == 1) return &fs->overloads.front();
+
+    std::string recorded = node.resolved_overload_name;
+    if (current_func) {
+        auto fit = ctx.overload_call_names.find(current_func->name);
+        if (fit != ctx.overload_call_names.end()) {
+            auto cit = fit->second.find(&node);
+            if (cit != fit->second.end()) recorded = cit->second;
+        }
+    }
+
+    if (!recorded.empty()) {
+        if (auto* ov = const_cast<symb_t::FuncOverload*>(
+                symb_t::find_overload_by_ir_name(*fs, recorded))) {
+            return ov;
+        }
+    }
+    return &fs->overloads.front();
+}
+
+uint32_t IRGenerator::resolve_function_name(const std::string& name) {
+    auto it = function_ids.find(name);
+    if (it != function_ids.end()) return it->second;
+    ctx.errors.add("Undefined function: " + name);
+    return 0;
+}
+
 uint32_t IRGenerator::new_reg() {
     return next_reg++;
 }
@@ -536,13 +579,12 @@ void IRGenerator::gen_program(std::span<quant::modules::Module* const> modules) 
 
             std::visit(overloaded{
                 [&](const ast::FuncStmt& fn) {
-                    uint32_t id = register_function(
-                        support::qualify_name(
-                            module->namespace_path,
-                            namespace_stack,
-                            fn.name
-                        )
+                    const std::string qname = support::qualify_name(
+                        module->namespace_path,
+                        namespace_stack,
+                        fn.name
                     );
+                    uint32_t id = register_function(function_ir_key(qname, fn));
                     if (is_std) std_func_ids.insert(id);
                 },
                 [&](const ast::StructDecl& str) {
@@ -554,13 +596,12 @@ void IRGenerator::gen_program(std::span<quant::modules::Module* const> modules) 
                     for (const auto& value : str.fields) {
                         const auto* fn = std::get_if<ast::FuncStmt>(&value);
                         if (!fn || !fn->type_params.empty()) continue;
-                        uint32_t id = register_function(
-                            support::qualify_name(
-                                module->namespace_path,
-                                namespace_stack,
-                                str.name + "::" + fn->name
-                            )
+                        const std::string qname = support::qualify_name(
+                            module->namespace_path,
+                            namespace_stack,
+                            str.name + "::" + fn->name
                         );
+                        uint32_t id = register_function(function_ir_key(qname, *fn));
                         if (is_std) std_func_ids.insert(id);
                     }
                 },
@@ -857,9 +898,10 @@ void IRGenerator::gen_function(const ast::FuncStmt& func) {
     const std::string fn_key = func.struct_name ? std::string(func.struct_name) + "::" + func.name : func.name;
     const std::string qname = support::qualify_name(current_module->namespace_path, namespace_stack, fn_key);
 
-    auto it = function_ids.find(qname);
+    const std::string ir_key = function_ir_key(qname, func);
+    auto it = function_ids.find(ir_key);
     if (it == function_ids.end()) {
-        ctx.errors.add("Function was not pre-collected: " + qname); return;
+        ctx.errors.add("Function was not pre-collected: " + ir_key); return;
     }
 
     // Generic functions cannot be codegened without concrete type args
@@ -949,7 +991,11 @@ void IRGenerator::gen_function(const ast::FuncStmt& func) {
         type_scopes.back()[arg.name] = arg.type;
     }
 
-    if (func.is_extern) {
+    // A declaration without a body is a forward declaration. The definition
+    // (when present) reuses the same pre-collected function id and fills in
+    // the body; until then the slot must not look like a concrete definition.
+    if (func.is_extern || !func.body) {
+        if (!func.body) current_func->is_extern = true;
         current_func = saved_func;
         next_reg = saved_next_reg;
         next_local = saved_next_local;
@@ -1546,9 +1592,8 @@ const ast::Type* IRGenerator::expr_static_type(const ast::Expr& expr) {
                             support::split_path(base->struct_name);
                         path.back() = path.back() + "::" + mf->field;
                         if (auto* sym = resolve_qualified(ctx, path)) {
-                            if (auto* fs =
-                                    std::get_if<symb_t::FuncSymbol>(&sym->data)) {
-                                return canonicalize_ir_type(ctx, fs->return_type);
+                            if (const auto* ov = resolve_call_overload(c, *sym)) {
+                                return canonicalize_ir_type(ctx, ov->return_type);
                             }
                         }
                     }
@@ -1587,8 +1632,8 @@ const ast::Type* IRGenerator::expr_static_type(const ast::Expr& expr) {
 
                 if (auto* sym = resolve_qualified(
                         ctx, support::flatten_path(c.callee))) {
-                    if (auto* fs = std::get_if<symb_t::FuncSymbol>(&sym->data)) {
-                        return canonicalize_ir_type(ctx, fs->return_type);
+                    if (const auto* ov = resolve_call_overload(c, *sym)) {
+                        return canonicalize_ir_type(ctx, ov->return_type);
                     }
                 }
             }
@@ -2245,6 +2290,18 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
         },
 
         [&](const ast::CallExpr& node) -> uint32_t {
+            auto recorded_overload = [&]() -> std::string {
+                std::string name = node.resolved_overload_name;
+                if (current_func) {
+                    auto it = ctx.overload_call_names.find(current_func->name);
+                    if (it != ctx.overload_call_names.end()) {
+                        auto jt = it->second.find(&node);
+                        if (jt != it->second.end()) name = jt->second;
+                    }
+                }
+                return name;
+            };
+
             // Lower a method call: resolve <struct>::<method>, pass the receiver
             // (the struct's address) as the first argument, honor sret, and
             // coerce the user arguments to the declared parameter types.
@@ -2255,7 +2312,20 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
                 std::vector<std::string> method_path = support::split_path(struct_name);
                 method_path.back() = method_path.back() + "::" + method_name;
 
-                const uint32_t func_id = resolve_function_id(method_path);
+                // Method symbols are keyed as "<struct>::<method>" in the
+                // enclosing namespace; the full path is only an IR name.
+                symb_t::Symbol* fn_sym = nullptr;
+                if (method_path.size() >= 2) {
+                    fn_sym = resolve_qualified(ctx, {
+                        method_path[method_path.size() - 2] + "::" + method_name
+                    });
+                }
+                if (!fn_sym) fn_sym = resolve_qualified(ctx, method_path);
+                const auto* ov = fn_sym ? resolve_call_overload(node, *fn_sym) : nullptr;
+                const std::string overload_name = recorded_overload();
+                const uint32_t func_id = !overload_name.empty()
+                    ? resolve_function_name(overload_name)
+                    : resolve_function_id(method_path);
 
                 std::vector<uint32_t> args;
                 args.reserve(node.args.size() + 2);
@@ -2266,12 +2336,7 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
                 bool is_sret_call = false;
                 uint32_t sret_ptr = 0;
                 {
-                    const ast::Type* ret_type = nullptr;
-                    if (auto* fn_sym = resolve_qualified(ctx, method_path)) {
-                        if (auto* fs = std::get_if<quant::symb_t::FuncSymbol>(&fn_sym->data)) {
-                            ret_type = fs->return_type;
-                        }
-                    }
+                    const ast::Type* ret_type = ov ? ov->return_type : nullptr;
                     if (ret_type && ret_type->kind == ast::TypeKind::Struct) {
                         is_sret_call = true;
                         int sz = type_size(ret_type, &ctx);
@@ -2288,11 +2353,7 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
                         ctx.errors.add("Null call argument"); return 0;
                     }
                     const ast::Type* param_type = nullptr;
-                    if (auto* fn_sym = resolve_qualified(ctx, method_path)) {
-                        if (auto* fs = std::get_if<quant::symb_t::FuncSymbol>(&fn_sym->data)) {
-                            if (i < fs->arg_types.size()) param_type = fs->arg_types[i];
-                        }
-                    }
+                    if (ov && i < ov->arg_types.size()) param_type = ov->arg_types[i];
                     args.push_back(gen_expr_as(*arg, param_type));
                 }
 
@@ -2414,6 +2475,10 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
             }
             const bool is_generic_call = !node.type_args.empty() || !node.resolved_mangled_name.empty();
 
+            auto* fn_sym = resolve_qualified(ctx, callee_path);
+            const auto* ov = fn_sym ? resolve_call_overload(node, *fn_sym) : nullptr;
+            const std::string overload_name = recorded_overload();
+
             std::vector<uint32_t> args;
             args.reserve(node.args.size());
 
@@ -2428,10 +2493,8 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
                     if (it != ctx.generic_arg_types.end() && i < it->second.size()) {
                         param_type = it->second[i];
                     }
-                } else if (const auto* fn_sym = resolve_qualified(ctx, callee_path)) {
-                    if (auto* fs = std::get_if<quant::symb_t::FuncSymbol>(&fn_sym->data)) {
-                        if (i < fs->arg_types.size()) param_type = fs->arg_types[i];
-                    }
+                } else if (ov && i < ov->arg_types.size()) {
+                    param_type = ov->arg_types[i];
                 }
                 args.push_back(gen_expr_as(*arg, param_type));
             }
@@ -2440,6 +2503,8 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
 
             if (is_generic_call) {
                 func_id = resolve_function_id({mangled});
+            } else if (!overload_name.empty()) {
+                func_id = resolve_function_name(overload_name);
             } else {
                 func_id = resolve_function_id(callee_path);
             }
@@ -2454,9 +2519,8 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
                 if (is_generic_call) {
                     auto it = ctx.generic_return_types.find(mangled);
                     if (it != ctx.generic_return_types.end()) ret_type = it->second;
-                } else if (auto* fn_sym = resolve_qualified(ctx, callee_path)) {
-                    auto* fs = std::get_if<quant::symb_t::FuncSymbol>(&fn_sym->data);
-                    if (fs) ret_type = fs->return_type;
+                } else if (ov) {
+                    ret_type = ov->return_type;
                 }
                 if (ret_type && ret_type->kind == ast::TypeKind::Struct) {
                         is_sret_call = true;

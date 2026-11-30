@@ -20,6 +20,53 @@ namespace {
         }
         return out;
     }
+
+    std::string encode_overload_type(const Type* t) {
+        if (!t) return "?";
+
+        switch (t->kind) {
+            case TypeKind::Pointer:
+                return "p" + encode_overload_type(t->pointed);
+            case TypeKind::Reference:
+                return "r" + encode_overload_type(t->pointed);
+            case TypeKind::Struct:
+            case TypeKind::Enum:
+            case TypeKind::Generic: {
+                std::string out = "s" + std::to_string(t->struct_name.size()) + ":" + t->struct_name;
+                if (!t->type_args.empty()) {
+                    out += "a" + std::to_string(t->type_args.size()) + "{";
+                    for (const auto* arg : t->type_args) {
+                        out += encode_overload_type(arg);
+                    }
+                    out += "}";
+                }
+                return out;
+            }
+            default:
+                return "k" + std::to_string(static_cast<int>(t->kind));
+        }
+    }
+}
+
+bool types_equal(const Type* a, const Type* b) {
+    if (a == b) return true;
+    if (!a || !b) return false;
+    if (a->kind != b->kind) return false;
+
+    if (a->kind == TypeKind::Struct || a->kind == TypeKind::Enum ||
+        a->kind == TypeKind::Generic) {
+        if (a->struct_name != b->struct_name) return false;
+        if (a->type_args.empty() || b->type_args.empty()) return true;
+        if (a->type_args.size() != b->type_args.size()) return false;
+        for (size_t i = 0; i < a->type_args.size(); ++i) {
+            if (!types_equal(a->type_args[i], b->type_args[i])) return false;
+        }
+        return true;
+    }
+    if (a->kind == TypeKind::Pointer || a->kind == TypeKind::Reference) {
+        return types_equal(a->pointed, b->pointed);
+    }
+    return true;
 }
 
     TypeContext::TypeContext() {
@@ -210,6 +257,14 @@ namespace {
 
     std::string TypeContext::mangle_func_name(const std::string& name, const std::vector<const Type*>& args) const {
         return mangle_name(name, args);
+    }
+
+    std::string TypeContext::mangle_overload_name(const std::string& name, const std::vector<const Type*>& args) const {
+        std::string out = name + "__O$";
+        for (const auto* arg : args) {
+            out += encode_overload_type(arg);
+        }
+        return out;
     }
 
     ast::FuncArg TypeContext::substitute_func_arg(const ast::FuncArg& arg, const std::unordered_map<std::string, const Type*>& subst) const {

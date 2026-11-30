@@ -108,6 +108,18 @@ i32 main() {
 - Parameters can be mutable: `void foo(mut i32 x)`.
 - A non-void function must return on every path. A body that can fall through without a `return` is a compile error, even if another branch returns.
 
+### Overloading
+
+Same name, different parameter types or count:
+
+```qu
+i32 twice(i32 x) { return x * 2; }
+f64 twice(f64 x) { return x * 2.0; }
+i32 twice(i32 a, i32 b) { return a + b; }
+```
+
+Resolution: exact -> literals/widening -> pointer/reference. Ambiguous calls are errors. Return type alone is not enough. Forward declarations merge with definitions. Works for methods, `#` calls, generics.
+
 ---
 
 ## Control Flow

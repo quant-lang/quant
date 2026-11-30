@@ -531,15 +531,26 @@ std::optional<Value> Evaluator::eval_call(const ast::CallExpr& node) {
             return std::nullopt;
         }
         auto* fn_sym = std::get_if<symb_t::FuncSymbol>(&sym->data);
-        if (!fn_sym) {
+        if (!fn_sym || fn_sym->overloads.empty()) {
             fail("'" + callee_name + "' is not a function");
             return std::nullopt;
         }
-        if (fn_sym->is_extern || !fn_sym->is_defined) {
+
+        const symb_t::FuncOverload* ov = symb_t::find_overload_by_ir_name(
+            *fn_sym, node.resolved_overload_name);
+        if (!ov) {
+            // Single-signature calls do not carry an overload name.
+            ov = symb_t::primary_overload(*sym);
+        }
+        if (!ov) {
+            fail("cannot resolve overload of '" + callee_name + "'");
+            return std::nullopt;
+        }
+        if (ov->is_extern || !ov->is_defined) {
             fail("cannot call extern/undefined function '" + callee_name + "' at compile time");
             return std::nullopt;
         }
-        fn = fn_sym->func_decl;
+        fn = ov->func_decl;
         if (!fn) {
             fail("no body found for function '" + callee_name + "'");
             return std::nullopt;

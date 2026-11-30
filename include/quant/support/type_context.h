@@ -10,6 +10,10 @@ using namespace quant::ast;
 
 namespace quant::types {
 
+// Structural type equality. Kept free so both semantic analysis and the
+// symbol table can use the same definition.
+bool types_equal(const Type* a, const Type* b);
+
 struct GenericStructDef {
     std::vector<std::string> params;
     std::vector<ast::StructField> fields;
@@ -57,7 +61,11 @@ class TypeContext {
 
         const Type* substitute_type(const Type* type, const std::unordered_map<std::string, const Type*>& subst) const;
         ast::FuncArg substitute_func_arg(const ast::FuncArg& arg, const std::unordered_map<std::string, const Type*>& subst) const;
+        // Mangling for generic instantiations (legacy ABI, keep stable).
         std::string mangle_func_name(const std::string& name, const std::vector<const Type*>& args) const;
+        // Mangling for overloaded functions. Deliberately distinct from
+        // mangle_func_name so `f(i32)` cannot collide with `f<i32>`.
+        std::string mangle_overload_name(const std::string& name, const std::vector<const Type*>& args) const;
 
         const std::vector<std::pair<std::string, const Type*>>* get_struct_fields(const std::string& name) const;
 

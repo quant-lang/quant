@@ -120,6 +120,9 @@ namespace quant::ast {
         // generic instantiation (explicit or inferred type args), so the
         // IR generator can reference the mangled function name directly.
         std::string resolved_mangled_name;
+        // Set when the call resolves to one specific overload of a
+        // non-generic function. Empty for ordinary single-signature calls.
+        std::string resolved_overload_name;
     };
 
     struct FieldExpr {
