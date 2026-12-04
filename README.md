@@ -167,7 +167,7 @@ OS ABI is a small, self-contained change. See
 
 ## Todo
 
-* [ ] Constгиructors and destructors in structs (like dynamics with @onbegin @onend)
+* [ ] RAII (in progress)
 * [x] Functions overloading 
 * [ ] Conditional operator (`cond ? a : b`). It fits the explicit style
 * [x] LSP

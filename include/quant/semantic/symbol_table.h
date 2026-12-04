@@ -56,6 +56,9 @@ namespace quant::symb_t {
         // initialization marker (e.g. @init lowered/kept by attribute lowering).
         std::vector<bool> field_has_default;
         std::vector<std::string> method_names;
+
+        std::string ctor_method; // "" if none
+        std::string dtor_method; // "" if none
     };
     struct Symbol;
 

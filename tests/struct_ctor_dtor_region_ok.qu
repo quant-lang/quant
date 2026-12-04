@@ -1,0 +1,20 @@
+load "std::io";
+using std::io;
+
+struct S {
+    @init mut i32 x;
+    @dtor void dtor() { std::io::println("dtor"); }
+}
+
+void f() {
+    region r {
+        mut S s;
+        std::io::println("in");
+    }
+    std::io::println("out");
+}
+
+@entry i32 main() {
+    f();
+    return 0;
+}

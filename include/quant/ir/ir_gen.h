@@ -38,6 +38,12 @@ struct IRGenerator {
     // continue_labels is pushed only by while.
     std::vector<Label> break_labels;
     std::vector<Label> continue_labels;
+    std::vector<size_t> break_dtor_marks;
+    std::vector<size_t> continue_dtor_marks;
+
+    struct DtorEntry { Local local; const ast::Type* type; };
+    std::vector<DtorEntry> dtor_stack;
+    std::vector<size_t> dtor_scope_marks;
 
     // function name -> id
     std::unordered_map<std::string, uint32_t> function_ids;
@@ -71,6 +77,7 @@ struct IRGenerator {
 
     struct RegionInfo {
         Local region_local;  // local slot holding pointer to Region struct
+        size_t dtor_mark = 0;
     };
     std::vector<RegionInfo> region_stack;
 
@@ -93,6 +100,10 @@ struct IRGenerator {
     void gen_stmt(const ast::Stmt& stmt);
     void gen_block(const ast::Block& block);
     void gen_region(const ast::RegionStmt& reg);
+    void emit_dtors_to(size_t mark);
+    void emit_struct_dtor(Local local, const ast::Type* type);
+    void emit_struct_ctor(Local local, const ast::Type* type);
+    void register_struct_dtor(Local local, const ast::Type* type);
 
     // Expressions
 

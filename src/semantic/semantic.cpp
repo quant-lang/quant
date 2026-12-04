@@ -1495,7 +1495,7 @@ void SemanticAnalyzer::analyze_stmt(ast::Stmt* stmt) {
 
     std::visit(overloaded{
         [&](ast::VarDecl& n) { analyze_var_decl(n, stmt->loc); },
-        [&](const ast::StructDecl& n) { analyze_struct_decl(n, stmt->loc); },
+        [&](ast::StructDecl& n) { analyze_struct_decl(n, stmt->loc); },
         [&](const ast::EnumDecl& n) { analyze_enum_decl(n, stmt->loc); },
         [&](const ast::NamespaceStmt& n) { analyze_namespace_stmt(n); },
         [&](const ast::ExprStmt& n) { analyze_expr_stmt(n); },
@@ -1763,7 +1763,7 @@ void SemanticAnalyzer::analyze_var_decl(ast::VarDecl& var, const SourceLocation&
     }
 }
 
-void SemanticAnalyzer::analyze_struct_decl(const ast::StructDecl& str, const SourceLocation& loc) {
+void SemanticAnalyzer::analyze_struct_decl(ast::StructDecl& str, const SourceLocation& loc) {
     if (!str.type_params.empty()) {
         // Generic struct - fields may reference type params;
         // skip deep analysis, concrete instances are checked at instantiation.
@@ -1772,11 +1772,43 @@ void SemanticAnalyzer::analyze_struct_decl(const ast::StructDecl& str, const Sou
 
     std::unordered_set<std::string> seen;
 
-    for (const auto& value : str.fields) {
-        // Methods declared inside the struct are full functions: analyze them
-        // the usual way (their `struct_name` binds them to this struct).
-        if (const auto* fn = std::get_if<ast::FuncStmt>(&value)) {
-            analyze_func(*fn);
+    for (auto& value : str.fields) {
+        if (auto* func = std::get_if<ast::FuncStmt>(&value)) {
+            analyze_func(*func);
+
+            for (const auto& attr : func->attributes) {
+                if (attr.name != "ctor" && attr.name != "dtor") continue;
+
+                auto*& slot = attr.name == "ctor" ? str.ctor_func : str.dtor_func;
+                const char* kind = attr.name == "ctor" ? "constructor" : "destructor";
+                if (slot) {
+                    ctx.errors.add(loc, "Struct '" + str.name + "' has multiple " + kind + " functions");
+                    continue;
+                }
+                if (func->is_extern) {
+                    ctx.errors.add(loc, "Struct " + std::string(kind) + " cannot be extern: " + str.name + "::" + func->name);
+                    continue;
+                }
+                if (!func->type_params.empty()) {
+                    ctx.errors.add(loc, "Struct " + std::string(kind) + " cannot be generic: " + str.name + "::" + func->name);
+                    continue;
+                }
+                if (!func->args.empty()) {
+                    ctx.errors.add(loc, "Struct " + std::string(kind) + " must have no args: " + str.name + "::" + func->name);
+                    continue;
+                }
+                if (!func->return_type || func->return_type->kind != TypeKind::Void) {
+                    ctx.errors.add(loc, "Struct " + std::string(kind) + " must return void: " + str.name + "::" + func->name);
+                    continue;
+                }
+                slot = func;
+                if (auto* ssym = ctx.symbols.lookup(str.name)) {
+                    if (auto* ss = std::get_if<symb_t::StructSymbol>(&ssym->data)) {
+                        if (attr.name == "ctor") ss->ctor_method = func->name;
+                        else ss->dtor_method = func->name;
+                    }
+                }
+            }
             continue;
         }
 
@@ -2572,6 +2604,10 @@ void SemanticAnalyzer::instantiate_generic_methods(
                 if (std::find(ss->method_names.begin(), ss->method_names.end(), method.name)
                         == ss->method_names.end()) {
                     ss->method_names.push_back(method.name);
+                }
+                for (const auto& a : method.attributes) {
+                    if (a.name == "ctor") ss->ctor_method = method.name;
+                    else if (a.name == "dtor") ss->dtor_method = method.name;
                 }
             }
         }

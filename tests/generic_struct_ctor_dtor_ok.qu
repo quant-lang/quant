@@ -1,0 +1,17 @@
+load "std::io";
+using std::io;
+
+struct Box<T> {
+    @init mut T val;
+    @ctor void ctor() { std::io::println("ctor"); }
+    @dtor void dtor() { std::io::println("dtor"); }
+}
+
+@entry i32 main() {
+    mut Box<i32> b;
+    b.val = 7;
+    if (b.val != 7)
+        return 1;
+    std::io::println("end");
+    return 0;
+}

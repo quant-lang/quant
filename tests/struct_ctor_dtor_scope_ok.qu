@@ -1,0 +1,14 @@
+load "std::io";
+using std::io;
+
+struct S {
+    @init mut i32 x;
+    @ctor void ctor() { std::io::println("ctor"); }
+    @dtor void dtor() { std::io::println("dtor"); }
+}
+
+@entry i32 main() {
+    mut S s;
+    std::io::println("body");
+    return 0;
+}

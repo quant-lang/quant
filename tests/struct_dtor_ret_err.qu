@@ -1,0 +1,4 @@
+struct S {
+    i32 x = 0;
+    @dtor i32 dtor() { return 0; }
+}

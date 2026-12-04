@@ -55,7 +55,7 @@ class SemanticAnalyzer {
         void apply_struct_init_expected(ast::Expr* expr, const ast::Type* expected);
 
         void analyze_var_decl(ast::VarDecl& var, const SourceLocation& loc);
-        void analyze_struct_decl(const ast::StructDecl& str, const SourceLocation& loc);
+        void analyze_struct_decl(ast::StructDecl& str, const SourceLocation& loc);
         void analyze_enum_decl(const ast::EnumDecl& enm, const SourceLocation& loc);
         void analyze_namespace_stmt(const ast::NamespaceStmt& stmt);
         void analyze_expr_stmt(const ast::ExprStmt& expr);

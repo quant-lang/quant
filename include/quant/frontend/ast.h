@@ -274,6 +274,8 @@ namespace quant::ast {
         std::vector<StructValue> fields;
         std::vector<Attribute> attributes;
 	    std::vector<std::string> type_params;
+        FuncStmt* ctor_func = nullptr; // constructor
+        FuncStmt* dtor_func = nullptr; // destructor
     };
 
     struct FuncStmt {

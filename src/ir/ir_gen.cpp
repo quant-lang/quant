@@ -63,6 +63,22 @@ auto lookup_struct = [](CompilerContext& ctx, const std::string& struct_name) ->
     return resolve_qualified(ctx, support::split_path(struct_name));
 };
 
+std::string_view lookup_struct_ctor(CompilerContext& ctx, const std::string& struct_name) {
+    auto* sym = lookup_struct(ctx, struct_name);
+    auto* ss = sym ? std::get_if<symb_t::StructSymbol>(&sym->data) : nullptr;
+    if (!ss || ss->ctor_method.empty()) 
+        return {};
+    return ss->ctor_method;
+}
+
+std::string_view lookup_struct_dtor(CompilerContext& ctx, const std::string& struct_name) {
+    auto* sym = lookup_struct(ctx, struct_name);
+    auto* ss = sym ? std::get_if<symb_t::StructSymbol>(&sym->data) : nullptr;
+    if (!ss || ss->dtor_method.empty()) 
+        return {};
+    return ss->dtor_method;
+}
+
 // Matches SemanticAnalyzer::canonicalize_struct_type so instantiated method
 // names resolve the same way.
 const ast::Type* canonicalize_ir_type(CompilerContext& ctx, const ast::Type* type) {
@@ -1033,6 +1049,10 @@ void IRGenerator::gen_function(const ast::FuncStmt& func) {
     local_scopes = std::move(saved_locals);
     type_scopes = std::move(saved_types);
     current_method_struct_name = std::move(saved_method_struct_name);
+    dtor_stack.clear();
+    dtor_scope_marks.clear();
+    break_dtor_marks.clear();
+    continue_dtor_marks.clear();
 }
 
 void IRGenerator::gen_block(const ast::Block& block) {
@@ -1041,15 +1061,18 @@ void IRGenerator::gen_block(const ast::Block& block) {
 
     local_scopes.emplace_back();
     type_scopes.emplace_back();
+    dtor_scope_marks.push_back(dtor_stack.size());
 
     for (const auto* stmt : block.stmts) {
-        if (!stmt || current_terminated) {
-            break;
-        }
+        if (!stmt || current_terminated) break;
         gen_stmt(*stmt);
     }
 
     const bool block_terminated = current_terminated;
+    if (!block_terminated) 
+        emit_dtors_to(dtor_scope_marks.back());
+    dtor_stack.resize(dtor_scope_marks.back());
+    dtor_scope_marks.pop_back();
 
     type_scopes.pop_back();
     local_scopes.pop_back();
@@ -1122,6 +1145,8 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
                         emit(IRSetField{local_ptr, src_val, offset});
                     }
                 }
+                emit_struct_ctor(local, var_type);
+                register_struct_dtor(local, var_type);
             } else if (node.value) {
                 const uint32_t value = gen_expr_as(*node.value, var_type);
                 emit(IRStoreLocal{ local, value });
@@ -1134,52 +1159,36 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
             }
 
             if (current_func->sret && node.value) {
-                // Load sret pointer from the hidden arg
                 uint32_t sret_local = 0;
-                {
-                    bool found = false;
-                    for (int i = static_cast<int>(local_scopes.size()) - 1; i >= 0; --i) {
-                        auto it = local_scopes[i].find("__sret_ptr");
-                        if (it != local_scopes[i].end()) {
-                            sret_local = it->second;
-                            found = true;
-                            break;
-                        }
-                    }
-                    if (!found) {
-                        ctx.errors.add("sret pointer not found"); return;
-                    }
+                bool found = false;
+                for (int i = static_cast<int>(local_scopes.size()) - 1; i >= 0; --i) {
+                    auto it = local_scopes[i].find("__sret_ptr");
+                    if (it != local_scopes[i].end()) { sret_local = it->second; found = true; break; }
                 }
+                if (!found) { ctx.errors.add("sret pointer not found"); return; }
                 const uint32_t sret_ptr = new_reg();
                 emit(IRLoadLocal{ sret_ptr, sret_local });
 
-                // Evaluate return value (produces a pointer to the struct data)
                 const uint32_t result_ptr = gen_expr(*node.value);
-
-                // Copy each field from result to sret buffer
-                if (current_func_return_type &&
-                    current_func_return_type->kind == ast::TypeKind::Struct) {
-                    auto* sym = lookup_struct(ctx, current_func_return_type->struct_name);
-                    if (sym) {
-                        auto* ss = std::get_if<quant::symb_t::StructSymbol>(&sym->data);
-                        if (ss) {
-                            const auto flat = struct_flat_offsets(current_func_return_type, ctx);
-                            for (uint32_t offset : flat) {
-                                const uint32_t tmp = new_reg();
-                                emit(IRGetField{ tmp, result_ptr, offset });
-                                emit(IRSetField{ sret_ptr, tmp, offset });
-                            }
-                        }
+                if (current_func_return_type && current_func_return_type->kind == ast::TypeKind::Struct) {
+                    const auto flat = struct_flat_offsets(current_func_return_type, ctx);
+                    for (uint32_t offset : flat) {
+                        const uint32_t tmp = new_reg();
+                        emit(IRGetField{ tmp, result_ptr, offset });
+                        emit(IRSetField{ sret_ptr, tmp, offset });
                     }
                 }
 
+                emit_dtors_to(0);
                 const uint32_t zero = new_reg();
                 emit(IRLoadConst{ zero, 0 });
                 emit(IRReturn{ zero });
             } else if (node.value) {
                 const uint32_t value = gen_expr_as(*node.value, current_func_return_type);
+                emit_dtors_to(0);
                 emit(IRReturn{ value });
             } else {
+                emit_dtors_to(0);
                 const uint32_t zero = new_reg();
                 emit(IRLoadConst{ zero, 0 });
                 emit(IRReturn{ zero });
@@ -1193,6 +1202,7 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
                 ctx.errors.add("'break' must be inside a loop or switch");
                 return;
             }
+            emit_dtors_to(break_dtor_marks.back());
             emit(IRJump{ break_labels.back() });
             current_terminated = true;
         },
@@ -1202,6 +1212,7 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
                 ctx.errors.add("'continue' must be inside a loop");
                 return;
             }
+            emit_dtors_to(continue_dtor_marks.back());
             emit(IRJump{ continue_labels.back() });
             current_terminated = true;
         },
@@ -1314,11 +1325,15 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
             current_terminated = false;
             break_labels.push_back(end_label);
             continue_labels.push_back(continue_label);
+            break_dtor_marks.push_back(dtor_stack.size());
+            continue_dtor_marks.push_back(dtor_stack.size());
             if (node.body) {
                 gen_block(*node.body);
             }
-            break_labels.pop_back();
+            continue_dtor_marks.pop_back();
+            break_dtor_marks.pop_back();
             continue_labels.pop_back();
+            break_labels.pop_back();
 
             if (has_step) {
                 emit(IRLabel{ continue_label });
@@ -1360,6 +1375,7 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
             bool all_terminated = true;
 
             break_labels.push_back(end_label);
+            break_dtor_marks.push_back(dtor_stack.size());
 
             for (const auto& cs : node.cases) {
                 if (cs.values.empty() || cs.const_values.size() != cs.values.size()) {
@@ -1415,6 +1431,7 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
             emit(IRLabel{ end_label });
             current_terminated = has_default && all_terminated;
 
+            break_dtor_marks.pop_back();
             break_labels.pop_back();
         },
 
@@ -1495,24 +1512,68 @@ void IRGenerator::gen_region(const ast::RegionStmt& reg) {
         ctx.errors.add("Region outside function"); return;
     }
 
-    // Allocate Region struct on stack (3 fields * 8 = 24 bytes)
     if (current_func) current_func->extra_stack += 24;
     Local region_local = new_local();
     Reg struct_ptr = new_reg();
     emit(IRAlloca{struct_ptr, static_cast<uint32_t>(current_func->extra_stack)});
     emit(IRStoreLocal{region_local, struct_ptr});
 
-    region_stack.push_back({region_local});
-
+    region_stack.push_back({region_local, dtor_stack.size()});
     emit(IRRegionBegin{region_local, 1024 * 1024});
 
-    if (reg.body) {
-        gen_block(*reg.body);
-    }
+    if (reg.body) gen_block(*reg.body);
 
+    if (!current_terminated) emit_dtors_to(region_stack.back().dtor_mark);
+    dtor_stack.resize(region_stack.back().dtor_mark);
     emit(IRRegionEnd{region_local});
-
     region_stack.pop_back();
+}
+
+void IRGenerator::emit_struct_dtor(Local local, const ast::Type* type) {
+    if (!type || type->kind != ast::TypeKind::Struct) 
+        return;
+    std::string_view method = lookup_struct_dtor(ctx, type->struct_name);
+    if (method.empty()) 
+        return;
+
+    std::vector<std::string> method_path = support::split_path(type->struct_name);
+    method_path.back() = method_path.back() + "::" + std::string(method);
+    const uint32_t func_id = resolve_function_name(support::join_namespace(method_path));
+
+    const uint32_t self = new_reg();
+    emit(IRLoadLocal{self, local});
+    const uint32_t dst = new_reg();
+    emit(IRCall{dst, func_id, {self}, false});
+}
+
+void IRGenerator::emit_struct_ctor(Local local, const ast::Type* type) {
+    if (!type || type->kind != ast::TypeKind::Struct) 
+        return;
+    std::string_view method = lookup_struct_ctor(ctx, type->struct_name);
+    if (method.empty()) 
+        return;
+
+    std::vector<std::string> method_path = support::split_path(type->struct_name);
+    method_path.back() = method_path.back() + "::" + std::string(method);
+    const uint32_t func_id = resolve_function_name(support::join_namespace(method_path));
+
+    const uint32_t self = new_reg();
+    emit(IRLoadLocal{self, local});
+    const uint32_t dst = new_reg();
+    emit(IRCall{dst, func_id, {self}, false});
+}
+
+void IRGenerator::register_struct_dtor(Local local, const ast::Type* type) {
+    if (!type || type->kind != ast::TypeKind::Struct) return;
+    if (lookup_struct_dtor(ctx, type->struct_name).empty()) return;
+    dtor_stack.push_back({local, type});
+}
+
+void IRGenerator::emit_dtors_to(size_t mark) {
+    for (size_t i = dtor_stack.size(); i > mark; --i) {
+        const auto& e = dtor_stack[i - 1];
+        emit_struct_dtor(e.local, e.type);
+    }
 }
 
 std::string IRGenerator::implicit_call_mangled(const ast::CallExpr& call) {

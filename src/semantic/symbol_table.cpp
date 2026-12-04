@@ -264,6 +264,10 @@ namespace quant::symb_t {
                 sym.field_has_default.push_back(field->default_value != nullptr || has_init_attr);
             } else if (const auto* fn = std::get_if<ast::FuncStmt>(&value)) {
                 sym.method_names.push_back(fn->name);
+                for (const auto& a : fn->attributes) {
+                    if (a.name == "ctor") sym.ctor_method = fn->name;
+                    else if (a.name == "dtor") sym.dtor_method = fn->name;
+                }
             }
         }
 

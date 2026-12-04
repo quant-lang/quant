@@ -1,0 +1,5 @@
+struct S {
+    i32 x = 0;
+    @ctor void a() { }
+    @ctor void b() { }
+}
