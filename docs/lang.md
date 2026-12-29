@@ -547,10 +547,10 @@ struct Point {
 
 ### Object lifetime and ownership
 
-A struct can define one `@ctor` and one `@dtor`. Each marks a different
-non-generic method with a body, a `void` result and no explicit arguments.
-The implicit receiver is `this`. Only the compiler calls these methods.
-The same contract applies inside a generic struct.
+A struct can define one `@ctor` and one `@dtor`. Both are `void` methods
+without explicit arguments. The compiler calls them automatically:
+`@ctor` runs after field initialization, and `@dtor` runs when the object
+is destroyed.
 
 ```qu
 load "std::heap";
@@ -560,7 +560,28 @@ struct Buffer {
     @ctor void open() { data = std::heap::heap_malloc(64); }
     @dtor void close() { std::heap::heap_free(data); }
 }
+```
 
+Objects are destroyed automatically when they leave scope, in reverse
+order. This also happens on normal `return`, `break` and `continue`.
+Nested struct fields are initialized in declaration order and destroyed
+in reverse order. Pointers and references do not own their targets.
+
+`mut T value;` applies field defaults and zeroes the remaining fields.
+`T{}` zeroes the fields and ignores their defaults. Constructors cannot
+report failure, so check allocations yourself.
+
+### Move
+
+A struct is **move-only** if it has an `@dtor` or contains a move-only
+field. A constructor alone does not make a struct move-only. Raw pointers
+remain copyable and do not own the memory they point to.
+
+Use `move(name)` to transfer a whole local variable or by-value parameter
+to a new owner. The source becomes unusable and is not destroyed. The
+constructor is not called again.
+
+```qu
 Buffer create() {
     mut Buffer b;
     return move(b);
@@ -570,82 +591,29 @@ void consume(Buffer b) {}
 
 void main() {
     Buffer a = create();
-    Buffer b = move(a);
-    Buffer c = move(b);
-    consume(move(c));
+    consume(move(a));
 }
 ```
 
-The example allocates once and releases once when `consume` exits. Check
-allocation results before accessing memory. A constructor has no failure
-result. If it returns normally, the object is live, even if a field is null.
+A move-only value cannot be copied. You can move it when initializing a
+variable or field, passing it to a by-value parameter, returning it, or
+assigning it to a whole mutable variable. Move assignment destroys the
+old destination value first. Borrowing with a pointer or reference does
+not transfer ownership.
 
-- A declaration such as `mut T t;` initializes a lifecycle struct from field
-  defaults and zeroes the remaining scalar slots. `T{}` starts with zero
-  slots and ignores defaults. A positional literal supplies every field.
-  Inline fields start in declaration order, then the enclosing constructor
-  runs. An already constructed initializer supplies its value directly.
-- A scalar field occupies eight bytes. A nested struct occupies its full
-  inline size. Pointers and references never cause recursive construction or
-  destruction of their targets.
-- Locals leave scope in reverse order, including on `return`, `break` and
-  `continue`. A loop body has a fresh scope per iteration. A function saves
-  its result first. It destroys locals before by-value parameters. An
-  enclosing destructor runs before its fields, which are destroyed in
-  reverse order even when the enclosing type has no destructor.
-- An unconsumed literal or struct result lives through the full expression.
-  This includes method receivers, conditions, loop steps and discarded calls.
-  A field read or borrowed call does not consume its enclosing object.
+Moves from fields, array elements, globals and borrowed objects are not
+supported. Conditional moves of an outer variable are also not allowed.
+There are no custom move methods, and `extern` functions cannot receive
+or return owners by value.
 
-### Explicit moves
+Quant does not track arbitrary pointer aliases. Keep borrowed pointers
+within the lifetime of their owner, and avoid pointers that depend on an
+object staying at the same address. Destructors run on normal exits;
+process termination, fatal errors and traps do not perform cleanup.
 
-A struct is **move-only** if it defines an `@dtor` or contains a move-only
-inline field. Each live value has a single owner. Structs without either
-property remain copyable, even if they define a constructor. Raw pointers
-remain copyable and never acquire ownership of their targets.
-
-Use the built-in operation `move(name)` to transfer a whole named local or
-by-value parameter. It transfers all inline fields together, without calling
-any constructor again. Cleanup skips the source. Reading it, borrowing it,
-moving it again or assigning to it is an error. Each new owner can transfer
-the value again, as the chain in the example shows.
-
-| Operation | Effect |
-|---|---|
-| `T a = make();` | Initialize from a fresh result. Literals also work directly. |
-| `T b = move(a);` | Transfer ownership from `a` to `b`. |
-| `consume(move(a));` | Transfer ownership to a by-value parameter. |
-| `return move(a);` | Transfer ownership to the caller. |
-| `dst = move(src);` | Destroy the old value of a mutable destination once, then install the source. |
-| `inspect(&a);` | Borrow through a reference or pointer. The caller retains ownership. |
-
-The examples in the table are independent. A plain copy such as `T b = a;`
-is an error for a move-only type. Self-move is also an error. A whole local
-can initialize a new inline field using `move(name)`. Moving out of a field,
-array element, global or borrowed object is unsupported. Move assignment
-requires a whole variable as its destination. A move requires an owning
-context. Discarding a move or passing it to a borrowing parameter is invalid.
-
-An unconditional nested block can consume an outer variable. A branch,
-switch or loop cannot conditionally consume an outer variable, including in
-a condition or loop step. A return expression can transfer it because that
-path exits the function. Variables created in a branch or iteration can
-move within it. These rules avoid runtime flags at control-flow merges.
-
-A stored direct borrow of a local blocks moving it. A direct borrow for a
-call lasts through the expression. Moving may relocate data, so avoid
-self-pointers that rely on a stable address. Extern functions cannot take
-or return owners by value. There are no user-defined move hooks.
-
-Quant does not track arbitrary pointer aliases or their lifetimes. Keep
-borrowed pointers inside the lifetime of the storage and its current owner.
-Raw heap functions remain manual. A wrapper such as `Buffer` can own a heap
-allocation. `std::string::string`, `std::vector::vec<T>` and `std::arena::Region` release their
-storage automatically. Their `free()` and `destroy()` methods still allow
-early release and reset the wrapper. `str` remains a borrowed byte pointer.
-
-Cleanup covers normal control flow. Explicit process exit, fatal allocation
-failure and traps do not unwind. Lifecycle hooks require runtime execution.
+`std::string::string`, `std::vector::vec<T>` and `std::arena::Region`
+manage their storage automatically. Their `free()` and `destroy()`
+methods can still release it early. `str` remains a borrowed byte pointer.
 
 ## Enums
 
