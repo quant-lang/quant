@@ -1,0 +1,25 @@
+// expect: 2 1 3 1 4 1 7 6 5 9 8
+load "std::io";
+struct Log {
+    i32 n;
+    @dtor void drop() { std::io::println(n as str); }
+}
+void branch(i32 n) {
+    Log a = {1};
+    if (n == 0) { Log b = {2}; return; }
+    else if (n == 1) { Log c = {3}; }
+    else { Log d = {4}; }
+}
+void fallthrough() {
+    Log a = {5};
+    Log b = {6};
+    Log c = {7};
+}
+void take(Log a, Log b) {}
+void main() {
+    branch(0);
+    branch(1);
+    branch(2);
+    fallthrough();
+    take({8}, {9});
+}

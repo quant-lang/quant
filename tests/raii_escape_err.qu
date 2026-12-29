@@ -1,0 +1,4 @@
+// error: Cannot return the address
+struct A { i32 id; @dtor void drop() {} }
+*A bad() { A a = {1}; return &a; }
+void main() {}

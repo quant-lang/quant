@@ -1,0 +1,17 @@
+// expect: done 8
+load "std::io";
+struct R {
+    mut i32 x;
+    @dtor void stop() {
+        x = 0;
+        std::io::println("done");
+    }
+}
+i32 f() {
+    R x = {8};
+    return x.x;
+}
+i32 main() {
+    std::io::println(f() as str);
+    return 0;
+}

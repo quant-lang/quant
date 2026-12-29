@@ -1,0 +1,21 @@
+// expect: 1 2 1 3 2 4 3 4
+load "std::io";
+struct Id {
+    mut i32 n;
+    @ctor void start() { std::io::println(n as str); }
+    @dtor void stop() { std::io::println(n as str); }
+}
+struct Outer {
+    mut Id x;
+    void change(Id v) { x = v; }
+    Outer create(i32 n) { return {{n}}; }
+}
+Outer update(Outer x) { return x; }
+
+i32 main() {
+    mut Outer a = {{1}};
+    a.x = {2};
+    a.change({3});
+    a = update(a.create(4));
+    return 0;
+}

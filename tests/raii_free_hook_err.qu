@@ -1,0 +1,3 @@
+// error: requires a struct method
+@ctor void begin() {}
+void main() {}

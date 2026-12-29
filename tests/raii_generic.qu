@@ -1,0 +1,30 @@
+// expect: start 7 stop start 8 stop 9
+load "std::io";
+namespace lib {
+    struct Box<T> {
+        mut T value;
+        @ctor void init() { std::io::println("start"); }
+        @dtor void drop() {
+            std::io::println(value as str);
+            std::io::println("stop");
+        }
+    }
+    struct B {
+        i32 n;
+        @dtor void close() { std::io::println(n as str); }
+    }
+}
+struct Wrap {
+    lib::Box<i32> inner;
+}
+T relay<T>(T value) { return value; }
+
+i32 main() {
+    lib::B b = {9};
+    {
+        Wrap w = {{7}};
+        Wrap r = relay<Wrap>(w);
+    }
+    lib::Box<i32> h = lib::Box<i32>{8};
+    return 0;
+}

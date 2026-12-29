@@ -131,7 +131,7 @@ i64 read(str buf, i64 len) {
 }
 
 // readln - read up to 4096 bytes from stdin, strip the trailing '\r\n',
-// and return an owning std::string::string. The caller frees it.
+// and return an owning std::string::string. It is released on scope exit.
 std::string::string readln() {
     i64 r = read(input_buf, 4096);
     mut u64 n = 0;

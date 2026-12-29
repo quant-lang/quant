@@ -1,0 +1,25 @@
+// expect: 1 4 3 2 0
+load "std::io";
+struct Element {
+    mut i32 n;
+    @dtor void stop() { std::io::println(n as str); }
+}
+
+i32 f() {
+    region r {
+        mut *Element before = alloc(Element, 1);
+        before[0].n = 0;
+        Element marker = {2};
+        for (mut i32 i = 0; i < 3; i++) {
+            if (i == 2) { return 0; }
+            mut *Element p = alloc(Element, 1);
+            p[0].n = 3 + i;
+        }
+    }
+    return 1;
+}
+
+i32 main() {
+    std::io::println("1");
+    return f();
+}

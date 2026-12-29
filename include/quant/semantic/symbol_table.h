@@ -55,8 +55,10 @@ namespace quant::symb_t {
         // True when the field has an explicit/default initializer or an
         // initialization marker (e.g. @init lowered/kept by attribute lowering).
         std::vector<bool> field_has_default;
+        std::vector<const ast::Expr*> field_defaults;
         std::vector<std::string> method_names;
 
+        std::string qualified_name;
         std::string ctor_method; // "" if none
         std::string dtor_method; // "" if none
     };
@@ -150,6 +152,8 @@ namespace quant::symb_t {
                                          const std::string& name, Symbol symbol);
 
         Symbol* lookup(const std::string& name);
+        StructSymbol* struct_info(const ast::Type* type);
+        bool has_lifecycle(const ast::Type* type, bool destruction_only = false);
         Symbol* lookup_qualified(const std::vector<std::string>& path);
         Symbol* lookup_current_namespace(const std::string& name);
         Namespace* get_current_namespace() const { return current_namespace; }

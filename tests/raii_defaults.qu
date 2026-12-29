@@ -1,0 +1,20 @@
+// expect: 7 8 0 1 3 4 4 1 8
+load "std::io";
+struct Id {
+    mut i32 n = 7;
+    @ctor void start() {
+        std::io::println(n as str);
+        n++;
+    }
+    @dtor void stop() { std::io::println(n as str); }
+}
+struct Box { Id inner; }
+i32 main() {
+    mut Box a;
+    std::io::println(a.inner.n as str);
+    Id b = {};
+    std::io::println(b.n as str);
+    Id c = {3};
+    std::io::println(c.n as str);
+    return 0;
+}

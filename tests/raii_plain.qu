@@ -1,0 +1,16 @@
+// expect: 7 9 7 8
+load "std::io";
+struct Pair { mut i32 x; i32 y; }
+Pair copy(Pair p) { return p; }
+i32 main() {
+    mut Pair a = {7, 8};
+    mut Pair b = copy(a);
+    b = a;
+    b.x = 9;
+    std::io::println(a.x as str);
+    std::io::println(b.x as str);
+    Pair c = a;
+    std::io::println(c.x as str);
+    std::io::println(c.y as str);
+    return 0;
+}

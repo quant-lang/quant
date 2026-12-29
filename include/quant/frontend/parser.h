@@ -29,6 +29,7 @@ namespace quant::ps {
 
             Token current;
             Token previous;
+            int region_depth = 0;
 
             std::deque<Token> buffer;
 

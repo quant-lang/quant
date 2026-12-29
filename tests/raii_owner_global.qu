@@ -1,0 +1,12 @@
+// expect: new 9 done
+load "std::io";
+struct Global {
+    mut i32 x;
+    @ctor void start() { std::io::println("new"); }
+    @dtor void stop() { std::io::println("done"); }
+}
+Global global = {9};
+i32 main() {
+    std::io::println(global.x as str);
+    return 0;
+}

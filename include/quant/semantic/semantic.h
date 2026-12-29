@@ -84,12 +84,11 @@ class SemanticAnalyzer {
                                              const SourceLocation& loc);
         const ast::Type* method_field_type(const std::string& name) const;
 
-        // Materialize a concrete generic struct instantiation: declares the
-        // struct symbol (fields) and monomorphizes its methods. Idempotent.
-        void ensure_generic_struct_instantiated(const ast::Type* struct_type);
+        void prepare_lifecycle(const ast::Type* type, const SourceLocation& loc);
+        void ensure_generic_struct_instantiated(const ast::Type* type, const std::string& method = {});
         void instantiate_generic_methods(const std::string& struct_name,
                                          const std::vector<const Type*>& type_args,
-                                         const std::string& base_name,
+                                         const std::string& requested,
                                          const types::GenericStructDef* def);
 
         const ast::Type* analyze_var(const ast::VarExpr&, const ast::Expr*);

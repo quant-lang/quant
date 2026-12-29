@@ -1,0 +1,13 @@
+// expect: 4 5 4
+load "std::io";
+struct Box<T> {
+    mut T n;
+    void print() { std::io::println(n as str); }
+    @ctor void start() { print(); }
+    @dtor void stop() { print(); }
+    T next() { return n + 1; }
+}
+void main() {
+    Box<i32> b = {4};
+    std::io::println(b.next() as str);
+}

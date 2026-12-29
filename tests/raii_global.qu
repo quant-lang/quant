@@ -1,0 +1,20 @@
+// expect: 2 A 3 B 4 b 3 a 2
+load "std::io";
+struct Log {
+    i32 id;
+    @ctor void start() { std::io::println(id as str); }
+    @dtor void stop() { std::io::println(id as str); }
+}
+dynamic {
+    mut Log a = {2};
+    @onbegin void begin_a() { std::io::println("A"); }
+    @onend void end_a() { std::io::println("a"); }
+}
+dynamic {
+    mut Log b = {3};
+    @onbegin void begin_b() { std::io::println("B"); }
+    @onend void end_b() { std::io::println("b"); }
+}
+void main() {
+    std::io::println((a.id + 2) as str);
+}

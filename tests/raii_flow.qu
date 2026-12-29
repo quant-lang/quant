@@ -1,0 +1,32 @@
+// expect: 10 30 20 31 21 32 22 33 23 11 10 99
+load "std::io";
+struct Log {
+    i32 n;
+    @dtor void drop() { std::io::println(n as str); }
+}
+i32 work() {
+    Log x = {10};
+    std::io::println("10");
+    if (true) {
+        Log x = {11};
+        for (mut i32 i = 0; i < 4; i++) {
+            Log a = {20 + i};
+            region r {
+                Log b = {30 + i};
+                switch (i) {
+                    case 0: { continue; }
+                    case 1: { break; }
+                    default: { break; }
+                }
+                if (i == 3) { break; }
+            }
+        }
+        return x.n;
+    }
+    return 0;
+}
+i32 main() {
+    if (work() != 11) { return 1; }
+    std::io::println("99");
+    return 0;
+}

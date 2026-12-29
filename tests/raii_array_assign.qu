@@ -1,0 +1,16 @@
+// expect: 1 2 3 2 3
+load "std::io";
+struct T {
+    mut i32 n = 1;
+    @ctor void start() { std::io::println(n as str); }
+    @dtor void stop() { std::io::println(n as str); }
+}
+i32 main() {
+    region r {
+        mut *T p = alloc(T, 1);
+        p[0].n = 2;
+        std::io::println(p[0].n as str);
+        p[0] = {3};
+    }
+    return 0;
+}

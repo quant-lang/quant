@@ -1,0 +1,3 @@
+// error: cannot be generic
+struct T { @dtor void close<U>() {} }
+void main() {}

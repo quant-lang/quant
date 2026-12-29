@@ -167,7 +167,7 @@ OS ABI is a small, self-contained change. See
 
 ## Todo
 
-* [ ] RAII (in progress)
+* [x] [Struct RAII and ownership](docs/lang.md#object-lifetime-and-ownership)
 * [x] Functions overloading 
 * [ ] Conditional operator (`cond ? a : b`). It fits the explicit style
 * [x] LSP

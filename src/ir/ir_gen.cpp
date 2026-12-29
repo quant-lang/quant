@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <functional>
 #include <utility>
 #include <variant>
@@ -5,6 +6,7 @@
 
 #include "quant/ir/ir_gen.h"
 #include "quant/attributes/attributes.h"
+#include "quant/attributes/attr_lowering.h"
 #include "quant/frontend/ast.h"
 #include "qu-ir/ir.h"
 #include "quant/support/symbol_path.h"
@@ -15,6 +17,8 @@ using namespace utils::logger;
 namespace quant::codegen {
 
 namespace {
+
+constexpr uint32_t region_size = 1024 * 1024;
 
 symb_t::Symbol* resolve_qualified(CompilerContext& ctx, const std::vector<std::string>& path) {
     if (path.empty()) return nullptr;
@@ -63,22 +67,6 @@ auto lookup_struct = [](CompilerContext& ctx, const std::string& struct_name) ->
     return resolve_qualified(ctx, support::split_path(struct_name));
 };
 
-std::string_view lookup_struct_ctor(CompilerContext& ctx, const std::string& struct_name) {
-    auto* sym = lookup_struct(ctx, struct_name);
-    auto* ss = sym ? std::get_if<symb_t::StructSymbol>(&sym->data) : nullptr;
-    if (!ss || ss->ctor_method.empty()) 
-        return {};
-    return ss->ctor_method;
-}
-
-std::string_view lookup_struct_dtor(CompilerContext& ctx, const std::string& struct_name) {
-    auto* sym = lookup_struct(ctx, struct_name);
-    auto* ss = sym ? std::get_if<symb_t::StructSymbol>(&sym->data) : nullptr;
-    if (!ss || ss->dtor_method.empty()) 
-        return {};
-    return ss->dtor_method;
-}
-
 // Matches SemanticAnalyzer::canonicalize_struct_type so instantiated method
 // names resolve the same way.
 const ast::Type* canonicalize_ir_type(CompilerContext& ctx, const ast::Type* type) {
@@ -111,6 +99,10 @@ const ast::Type* canonicalize_ir_type(CompilerContext& ctx, const ast::Type* typ
         if (dollar != std::string::npos) base = base.substr(0, dollar);
     }
 
+    if (type->type_args.empty()) {
+        auto* ss = ctx.symbols.struct_info(type);
+        if (ss && !ss->qualified_name.empty()) return ctx.types.get_struct(ss->qualified_name);
+    }
     if (base.find("::") != std::string::npos) {
         if (args_changed) {
             return ctx.types.get_generic_instantiation(base, new_args);
@@ -544,6 +536,8 @@ IRBinaryOp IRGenerator::map_op(ast::BinaryOp op) {
 }
 
 void IRGenerator::gen_program(std::span<quant::modules::Module* const> modules) {
+    entry = attrs::find_entry(modules);
+    startup.clear();
     program.functions.clear();
     program.strings.clear();
     program.globals.clear();
@@ -698,6 +692,8 @@ void IRGenerator::gen_program(std::span<quant::modules::Module* const> modules) 
                         );
                         uint32_t gid = register_global(qname, vs->type);
                         if (is_std) std_global_ids.insert(gid);
+                        if (ctx.symbols.has_lifecycle(vs->type))
+                            startup.push_back({module, &v, nullptr});
                     },
                 [&](const ast::NamespaceStmt& ns) {
                     namespace_stack.push_back(ns.name);
@@ -707,9 +703,8 @@ void IRGenerator::gen_program(std::span<quant::modules::Module* const> modules) 
                     namespace_stack.pop_back();
                 },
                 [&](const ast::DynamicStmt& d) {
-                    // Buffer declarations inside the dynamic body become
-                    // program globals.
                     if (d.body) self(self, d.body->stmts, module);
+                    startup.push_back({module, nullptr, &d});
                 },
                 [&](const auto&) {}
             }, stmt->kind);
@@ -842,7 +837,7 @@ void IRGenerator::gen_program(std::span<quant::modules::Module* const> modules) 
             if (!inst.module_namespace.empty()) {
                 ctx.symbols.set_current_namespace(ctx.symbols.create_namespace_path(inst.module_namespace));
             }
-            gen_block(*fn.body);
+            gen_body(fn);
             ctx.symbols.set_current_namespace(saved_sym_ns);
             current_type_subst = saved_type_subst;
             generic_module_ns = saved_generic_ns;
@@ -1024,7 +1019,7 @@ void IRGenerator::gen_function(const ast::FuncStmt& func) {
     }
 
     if (func.body) {
-        gen_block(*func.body);
+        gen_body(func);
     }
 
     if (!current_terminated) {
@@ -1049,10 +1044,45 @@ void IRGenerator::gen_function(const ast::FuncStmt& func) {
     local_scopes = std::move(saved_locals);
     type_scopes = std::move(saved_types);
     current_method_struct_name = std::move(saved_method_struct_name);
+}
+
+void IRGenerator::gen_body(const ast::FuncStmt& fn) {
+    if (&fn == entry) gen_startup();
+    for (const auto& arg : fn.args)
+        register_struct_dtor(local_scopes.back().at(arg.name), arg.type);
+    gen_block(*fn.body);
+    if (!current_terminated) emit_dtors_to(0);
     dtor_stack.clear();
-    dtor_scope_marks.clear();
-    break_dtor_marks.clear();
-    continue_dtor_marks.clear();
+}
+
+void IRGenerator::gen_startup() {
+    auto* saved_module = current_module;
+    auto* saved_ns = ctx.symbols.get_current_namespace();
+    for (const auto& item : startup) {
+        current_module = item.module;
+        const auto& path = item.module->namespace_path;
+        ctx.symbols.set_current_namespace(ctx.symbols.create_namespace_path(path));
+        if (item.hooks) {
+            const auto begin = support::qualify_name(path, {}, item.hooks->on_begin_func->name);
+            const auto end = support::qualify_name(path, {}, item.hooks->on_end_func->name);
+            emit(IRCall{new_reg(), resolve_function_name(begin), {}, false});
+            dtor_stack.push_back({resolve_function_name(end), nullptr, Cleanup::Hook});
+            continue;
+        }
+        const auto& var = *item.var;
+        const auto* type = canonicalize_ir_type(ctx, var.type);
+        const auto ptr = new_reg();
+        emit(IRLoadGlobalAddr{ptr, global_ids.at(support::qualify_name(path, {}, var.name))});
+        const auto mark = dtor_stack.size();
+        if (var.value) copy_struct(ptr, gen_expr_as(*var.value, type), type);
+        else emit_struct_ctor(ptr, type, true);
+        finish_temporaries(mark);
+        const Local local = new_local();
+        emit(IRStoreLocal{local, ptr});
+        register_struct_dtor(local, type);
+    }
+    ctx.symbols.set_current_namespace(saved_ns);
+    current_module = saved_module;
 }
 
 void IRGenerator::gen_block(const ast::Block& block) {
@@ -1090,7 +1120,9 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
     std::visit(overloaded{
         [&](const ast::ExprStmt& node) {
             if (node.expr) {
+                const size_t mark = dtor_stack.size();
                 (void)gen_expr(*node.expr);
+                finish_temporaries(mark);
             }
         },
 
@@ -1103,53 +1135,39 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
                 ctx.errors.add("Variable declaration missing type: " + node.name); return;
             }
 
-            const uint32_t local = new_local();
-            local_scopes.back()[node.name] = local;
-            // Use concrete type from symbol table if available (generic instantiation)
-            const ast::Type* var_type = node.type;
-            {
-                auto* sym = ctx.symbols.lookup(node.name);
-                if (sym) {
-                    if (auto* vs = std::get_if<symb_t::VarSymbol>(&sym->data)) {
-                        var_type = vs->type;
-                    } else if (auto* as = std::get_if<symb_t::FuncArgSymbol>(&sym->data)) {
-                        var_type = as->type;
-                    }
+            const Local local = new_local();
+            const auto* type = node.type;
+            if (current_type_subst) type = ctx.types.substitute_type(type, *current_type_subst);
+            type = canonicalize_ir_type(ctx, type);
+            const size_t mark = dtor_stack.size();
+            if (type->kind == ast::TypeKind::Struct) {
+                const int size = type_size(type, &ctx);
+                if (size <= 0) {
+                    ctx.errors.add("Unknown struct layout: " + type->struct_name);
+                    return;
                 }
-            }
-            // The shared body may still say `Box<T>`; resolve it before layout.
-            if (current_type_subst) {
-                var_type = ctx.types.substitute_type(var_type, *current_type_subst);
-            }
-            var_type = canonicalize_ir_type(ctx, var_type);
-            type_scopes.back()[node.name] = var_type;
-            local_var_attrs[node.name] = node.attributes;
-
-            if (var_type->kind == ast::TypeKind::Struct) {
-                int sz = type_size(var_type, &ctx);
-                if (sz > 0) {
-                    if (current_func) current_func->extra_stack += sz;
-                    Reg ptr = new_reg();
-                    emit(IRAlloca{ptr, static_cast<uint32_t>(current_func ? current_func->extra_stack : 0)});
-                    emit(IRStoreLocal{local, ptr});
-                }
-                if (node.value) {
-                    const uint32_t value = gen_expr_as(*node.value, var_type);
-                    // Copy struct fields from result into local's allocated space
-                    const uint32_t local_ptr = new_reg();
-                    emit(IRLoadLocal{local_ptr, local});
-                    const auto flat = struct_flat_offsets(var_type, ctx);
-                    for (uint32_t offset : flat) {
-                        const uint32_t src_val = new_reg();
-                        emit(IRGetField{src_val, value, offset});
-                        emit(IRSetField{local_ptr, src_val, offset});
-                    }
-                }
-                emit_struct_ctor(local, var_type);
-                register_struct_dtor(local, var_type);
+                current_func->extra_stack += size;
+                const Reg ptr = new_reg();
+                emit(IRAlloca{ptr, static_cast<uint32_t>(current_func->extra_stack)});
+                emit(IRStoreLocal{local, ptr});
+                if (node.value) copy_struct(ptr, gen_expr_as(*node.value, type), type);
+                else emit_struct_ctor(ptr, type, true);
             } else if (node.value) {
-                const uint32_t value = gen_expr_as(*node.value, var_type);
-                emit(IRStoreLocal{ local, value });
+                emit(IRStoreLocal{local, gen_expr_as(*node.value, type)});
+            }
+            finish_temporaries(mark);
+            local_scopes.back()[node.name] = local;
+            type_scopes.back()[node.name] = type;
+            local_var_attrs[node.name] = node.attributes;
+            register_struct_dtor(local, type);
+            if (!region_stack.empty() && region_stack.back().depth == dtor_scope_marks.size() &&
+                ctx.symbols.has_lifecycle(type, true)) {
+                const Local snapshot = new_local();
+                const Reg head = new_reg();
+                emit(IRLoadLocal{head, region_stack.back().head});
+                emit(IRStoreLocal{snapshot, head});
+                const auto index = static_cast<Local>(region_stack.size() - 1);
+                dtor_stack.push_back({index, nullptr, Cleanup::Arrays, false, snapshot});
             }
         },
 
@@ -1158,6 +1176,9 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
                 ctx.errors.add("Return outside function"); return;
             }
 
+            const auto saved_dtors = dtor_stack;
+            const size_t saved_mark = dtor_scope_marks.back();
+            dtor_scope_marks.back() = 0;
             if (current_func->sret && node.value) {
                 uint32_t sret_local = 0;
                 bool found = false;
@@ -1169,21 +1190,16 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
                 const uint32_t sret_ptr = new_reg();
                 emit(IRLoadLocal{ sret_ptr, sret_local });
 
-                const uint32_t result_ptr = gen_expr(*node.value);
-                if (current_func_return_type && current_func_return_type->kind == ast::TypeKind::Struct) {
-                    const auto flat = struct_flat_offsets(current_func_return_type, ctx);
-                    for (uint32_t offset : flat) {
-                        const uint32_t tmp = new_reg();
-                        emit(IRGetField{ tmp, result_ptr, offset });
-                        emit(IRSetField{ sret_ptr, tmp, offset });
-                    }
-                }
-
+                const Reg result = gen_expr_as(*node.value, current_func_return_type);
+                copy_struct(sret_ptr, result, current_func_return_type);
                 emit_dtors_to(0);
                 const uint32_t zero = new_reg();
                 emit(IRLoadConst{ zero, 0 });
                 emit(IRReturn{ zero });
             } else if (node.value) {
+                const auto* ref = std::get_if<ast::UnaryExpr>(&node.value->kind);
+                if (ref && ref->op == ast::UnaryOp::AddrOf && owner(*ref->operand))
+                    ctx.errors.add("Cannot return the address of a local owner");
                 const uint32_t value = gen_expr_as(*node.value, current_func_return_type);
                 emit_dtors_to(0);
                 emit(IRReturn{ value });
@@ -1194,6 +1210,8 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
                 emit(IRReturn{ zero });
             }
 
+            dtor_stack = saved_dtors;
+            dtor_scope_marks.back() = saved_mark;
             current_terminated = true;
         },
 
@@ -1202,6 +1220,7 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
                 ctx.errors.add("'break' must be inside a loop or switch");
                 return;
             }
+            has_break.back() = true;
             emit_dtors_to(break_dtor_marks.back());
             emit(IRJump{ break_labels.back() });
             current_terminated = true;
@@ -1222,7 +1241,7 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
                 ctx.errors.add("If statement missing condition"); return;
             }
 
-            const uint32_t cond = gen_expr(*node.condition);
+            const uint32_t cond = gen_condition(*node.condition);
 
             const uint32_t then_label = new_label();
             const uint32_t end_label  = new_label();
@@ -1254,7 +1273,7 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
                 current_terminated = false;
 
                 for (auto* ei = node.else_if; ei; ei = ei->next) {
-                    const uint32_t ei_cond = gen_expr(*ei->condition);
+                    const uint32_t ei_cond = gen_condition(*ei->condition);
                     const uint32_t ei_then = new_label();
                     const bool has_rest = ei->next || ei->else_block;
                     const uint32_t ei_else = has_rest ? new_label() : end_label;
@@ -1318,12 +1337,13 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
             emit(IRJump{ cond_label });
 
             emit(IRLabel{ cond_label });
-            const uint32_t cond = gen_expr(*node.condition);
+            const uint32_t cond = gen_condition(*node.condition);
             emit(IRBranch{ cond, body_label, end_label });
 
             emit(IRLabel{ body_label });
             current_terminated = false;
             break_labels.push_back(end_label);
+            has_break.push_back(false);
             continue_labels.push_back(continue_label);
             break_dtor_marks.push_back(dtor_stack.size());
             continue_dtor_marks.push_back(dtor_stack.size());
@@ -1334,10 +1354,11 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
             break_dtor_marks.pop_back();
             continue_labels.pop_back();
             break_labels.pop_back();
+            has_break.pop_back();
 
             if (has_step) {
                 emit(IRLabel{ continue_label });
-                (void)gen_expr(*node.for_step);
+                (void)gen_condition(*node.for_step);
                 current_terminated = false;
             }
 
@@ -1367,7 +1388,7 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
                 tk = node.condition->resolved_type->kind;
             }
 
-            const uint32_t cond = gen_expr(*node.condition);
+            const uint32_t cond = gen_condition(*node.condition);
 
             const uint32_t end_label = new_label();
             emit(IRLabel{ new_label() });   // entry point of the first case check
@@ -1375,6 +1396,7 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
             bool all_terminated = true;
 
             break_labels.push_back(end_label);
+            has_break.push_back(false);
             break_dtor_marks.push_back(dtor_stack.size());
 
             for (const auto& cs : node.cases) {
@@ -1429,10 +1451,11 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
             }
 
             emit(IRLabel{ end_label });
-            current_terminated = has_default && all_terminated;
+            current_terminated = has_default && all_terminated && !has_break.back();
 
             break_dtor_marks.pop_back();
             break_labels.pop_back();
+            has_break.pop_back();
         },
 
         [&](const ast::StructDecl& str) {
@@ -1459,6 +1482,7 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
 
         [&](const ast::NamespaceStmt& ns) {
             namespace_stack.push_back(ns.name);
+            ctx.symbols.enter_namespace(ns.name);
 
             const bool saved_terminated = current_terminated;
 
@@ -1477,6 +1501,7 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
             }
 
             current_terminated = saved_terminated;
+            ctx.symbols.exit_namespace();
             namespace_stack.pop_back();
         },
         [&](const ast::LoadStmt&) {
@@ -1518,62 +1543,333 @@ void IRGenerator::gen_region(const ast::RegionStmt& reg) {
     emit(IRAlloca{struct_ptr, static_cast<uint32_t>(current_func->extra_stack)});
     emit(IRStoreLocal{region_local, struct_ptr});
 
-    region_stack.push_back({region_local, dtor_stack.size()});
-    emit(IRRegionBegin{region_local, 1024 * 1024});
-
+    const Local head = new_local();
+    const Reg zero = new_reg();
+    emit(IRLoadConst{zero, 0});
+    emit(IRStoreLocal{head, zero});
+    emit(IRRegionBegin{region_local, region_size});
+    const Reg data = new_reg();
+    const Reg mapped = new_reg();
+    emit(IRGetField{data, struct_ptr, 0});
+    emit(IRBinary{IRBinaryOp::Gt, mapped, data, zero, TypeKind::I64});
+    check_region(mapped, region_local);
+    dtor_stack.push_back({static_cast<Local>(region_stack.size()), nullptr, Cleanup::Region});
+    region_stack.push_back({region_local, head, new_local(), new_local(), new_label(),
+                            dtor_scope_marks.size() + 1, {}, {}});
     if (reg.body) gen_block(*reg.body);
-
-    if (!current_terminated) emit_dtors_to(region_stack.back().dtor_mark);
-    dtor_stack.resize(region_stack.back().dtor_mark);
-    emit(IRRegionEnd{region_local});
+    if (!current_terminated) emit_dtors_to(dtor_stack.size() - 1);
+    emit_region_cleanup(region_stack.back());
+    dtor_stack.pop_back();
     region_stack.pop_back();
 }
 
-void IRGenerator::emit_struct_dtor(Local local, const ast::Type* type) {
-    if (!type || type->kind != ast::TypeKind::Struct) 
-        return;
-    std::string_view method = lookup_struct_dtor(ctx, type->struct_name);
-    if (method.empty()) 
-        return;
-
-    std::vector<std::string> method_path = support::split_path(type->struct_name);
-    method_path.back() = method_path.back() + "::" + std::string(method);
-    const uint32_t func_id = resolve_function_name(support::join_namespace(method_path));
-
-    const uint32_t self = new_reg();
-    emit(IRLoadLocal{self, local});
-    const uint32_t dst = new_reg();
-    emit(IRCall{dst, func_id, {self}, false});
+Reg IRGenerator::field_address(Reg base, uint32_t offset) {
+    if (!offset) return base;
+    const Reg off = new_reg();
+    const Reg ptr = new_reg();
+    emit(IRLoadConst{off, offset});
+    emit(IRBinary{IRBinaryOp::Add, ptr, base, off, TypeKind::U64});
+    return ptr;
 }
 
-void IRGenerator::emit_struct_ctor(Local local, const ast::Type* type) {
-    if (!type || type->kind != ast::TypeKind::Struct) 
-        return;
-    std::string_view method = lookup_struct_ctor(ctx, type->struct_name);
-    if (method.empty()) 
-        return;
+void IRGenerator::copy_struct(Reg dst, Reg src, const ast::Type* type) {
+    for (uint32_t offset : struct_flat_offsets(type, ctx)) {
+        const Reg part = new_reg();
+        emit(IRGetField{part, src, offset});
+        emit(IRSetField{dst, part, offset});
+    }
+}
 
-    std::vector<std::string> method_path = support::split_path(type->struct_name);
-    method_path.back() = method_path.back() + "::" + std::string(method);
-    const uint32_t func_id = resolve_function_name(support::join_namespace(method_path));
+void IRGenerator::emit_struct_hook(Reg ptr, const ast::Type* type, bool destroy) {
+    const auto* ss = ctx.symbols.struct_info(type);
+    if (!ss) return;
+    const auto& method = destroy ? ss->dtor_method : ss->ctor_method;
+    if (method.empty()) return;
+    const auto& base = ss->qualified_name.empty() ? type->struct_name : ss->qualified_name;
+    std::string name = base + "::" + method;
+    if (ctx.overloaded_function_names.count(name))
+        name = ctx.types.mangle_overload_name(name, {});
+    emit(IRCall{new_reg(), resolve_function_name(name), {ptr}, false});
+}
 
-    const uint32_t self = new_reg();
-    emit(IRLoadLocal{self, local});
-    const uint32_t dst = new_reg();
-    emit(IRCall{dst, func_id, {self}, false});
+void IRGenerator::emit_struct_ctor(Reg ptr, const ast::Type* type, bool defaults) {
+    const auto* ss = ctx.symbols.struct_info(type);
+    if (!ss) return;
+    const Reg zero = new_reg();
+    emit(IRLoadConst{zero, 0});
+    for (size_t i = 0; i < ss->field_types.size(); ++i) {
+        const auto* field = ss->field_types[i];
+        const uint32_t off = struct_base_offset(ss, i, ctx);
+        const auto* init = i < ss->field_defaults.size() ? ss->field_defaults[i]
+            : ctx.types.get_field_default_value(type->struct_name, ss->field_names[i]);
+        if (defaults && init) {
+            const Reg value = gen_expr_as(*init, field);
+            if (field->kind == TypeKind::Struct) copy_struct(field_address(ptr, off), value, field);
+            else emit(IRSetField{ptr, value, off});
+        } else if (field->kind == TypeKind::Struct) {
+            emit_struct_ctor(field_address(ptr, off), field, defaults);
+        } else {
+            emit(IRSetField{ptr, zero, off});
+        }
+    }
+    emit_struct_hook(ptr, type, false);
+}
+
+void IRGenerator::emit_struct_dtor(Reg ptr, const ast::Type* type) {
+    const auto* ss = ctx.symbols.struct_info(type);
+    if (!ss) return;
+    emit_struct_hook(ptr, type, true);
+    for (size_t i = ss->field_types.size(); i-- > 0;) {
+        const auto* field = ss->field_types[i];
+        if (ctx.symbols.has_lifecycle(field, true))
+            emit_struct_dtor(field_address(ptr, struct_base_offset(ss, i, ctx)), field);
+    }
 }
 
 void IRGenerator::register_struct_dtor(Local local, const ast::Type* type) {
-    if (!type || type->kind != ast::TypeKind::Struct) return;
-    if (lookup_struct_dtor(ctx, type->struct_name).empty()) return;
-    dtor_stack.push_back({local, type});
+    if (ctx.symbols.has_lifecycle(type, true)) dtor_stack.push_back({local, type});
 }
 
 void IRGenerator::emit_dtors_to(size_t mark) {
     for (size_t i = dtor_stack.size(); i > mark; --i) {
         const auto& e = dtor_stack[i - 1];
-        emit_struct_dtor(e.local, e.type);
+        if (e.moved) continue;
+        if (e.kind == Cleanup::Region || e.kind == Cleanup::Arrays) {
+            auto& region = region_stack[e.local];
+            const Reg limit = new_reg();
+            if (e.kind == Cleanup::Arrays) emit(IRLoadLocal{limit, e.snapshot});
+            else emit(IRLoadConst{limit, 0});
+            drain_arrays(region, limit);
+            if (e.kind == Cleanup::Region) emit(IRRegionEnd{region.region_local});
+        } else if (e.kind == Cleanup::Hook) {
+            emit(IRCall{new_reg(), e.local, {}, false});
+        } else {
+            const Reg ptr = new_reg();
+            emit(IRLoadLocal{ptr, e.local});
+            emit_struct_dtor(ptr, e.type);
+        }
     }
+}
+
+void IRGenerator::finish_temporaries(size_t mark) {
+    emit_dtors_to(mark);
+    dtor_stack.resize(mark);
+    for (auto& e : dtor_stack) {
+        if (e.borrow == Borrow::Expression) e.borrow = Borrow::None;
+    }
+}
+
+Reg IRGenerator::gen_condition(const ast::Expr& expr) {
+    const size_t mark = dtor_stack.size();
+    dtor_scope_marks.push_back(mark);
+    const Reg value = gen_expr(expr);
+    finish_temporaries(mark);
+    dtor_scope_marks.pop_back();
+    return value;
+}
+
+void IRGenerator::check_live(Local local, const std::string& name) {
+    for (const auto& e : dtor_stack) {
+        if (e.local == local && e.moved)
+            ctx.errors.add("Use after ownership transfer: " + name);
+    }
+}
+
+IRGenerator::DtorEntry* IRGenerator::owner(const ast::Expr& expr) {
+    const auto* var = std::get_if<ast::VarExpr>(&expr.kind);
+    if (!var) return nullptr;
+    for (auto scope = local_scopes.rbegin(); scope != local_scopes.rend(); ++scope) {
+        auto it = scope->find(var->name);
+        if (it == scope->end()) continue;
+        for (auto& e : dtor_stack) {
+            if (e.kind == Cleanup::Object && e.local == it->second) return &e;
+        }
+        break;
+    }
+    return nullptr;
+}
+
+void IRGenerator::transfer(const ast::Expr& expr) {
+    if (std::holds_alternative<ast::StructInitExpr>(expr.kind) ||
+        std::holds_alternative<ast::CallExpr>(expr.kind)) return;
+    auto* e = owner(expr);
+    if (!e) {
+        ctx.errors.add(expr.loc, "Ownership transfer requires a whole local or a fresh value");
+    } else if (e->borrow != Borrow::None) {
+        ctx.errors.add(expr.loc, "Cannot transfer a borrowed owner");
+    } else if (dtor_scope_marks.size() > 1 && e < dtor_stack.data() + dtor_scope_marks.back()) {
+        ctx.errors.add(expr.loc, "Cannot transfer an outer owner on a conditional or repeated path");
+    } else {
+        e->moved = true;
+    }
+}
+
+void IRGenerator::check_region(Reg valid, Local region) {
+    const Label ok = new_label();
+    const Label failed = new_label();
+    emit(IRBranch{valid, ok, failed});
+    emit(IRLabel{failed});
+    // Use the backend's existing fatal region exhaustion path.
+    const Reg excess = new_reg();
+    emit(IRLoadConst{excess, region_size + 1});
+    emit(IRRegionAlloc{new_reg(), excess, region});
+    emit(IRLabel{ok});
+}
+
+Reg IRGenerator::gen_typed_alloc(const ast::Type* type, Reg count) {
+    const int size = type_size(type, &ctx);
+    if (size <= 0) {
+        ctx.errors.add("Cannot allocate element of unknown size");
+        return 0;
+    }
+    auto& region = region_stack.back();
+    const Reg limit = new_reg();
+    const Reg valid = new_reg();
+    emit(IRLoadConst{limit, region_size / static_cast<uint32_t>(size)});
+    emit(IRBinary{IRBinaryOp::Lte, valid, count, limit, TypeKind::U64});
+    check_region(valid, region.region_local);
+
+    const Reg stride = new_reg();
+    const Reg bytes = new_reg();
+    emit(IRLoadConst{stride, size});
+    emit(IRBinary{IRBinaryOp::Mul, bytes, count, stride, TypeKind::U64});
+    const Reg ptr = new_reg();
+    emit(IRRegionAlloc{ptr, bytes, region.region_local});
+    if (!ctx.symbols.has_lifecycle(type)) return ptr;
+
+    const Label begin = new_label();
+    const Label done = new_label();
+    emit(IRBranch{count, begin, done});
+    emit(IRLabel{begin});
+    const bool destroy = ctx.symbols.has_lifecycle(type, true);
+    const Reg record = new_reg();
+    if (destroy) {
+        const Reg record_size = new_reg();
+        emit(IRLoadConst{record_size, 32});
+        emit(IRRegionAlloc{record, record_size, region.region_local});
+    }
+    emit_array_loop(ptr, count, type, false);
+    if (destroy) {
+        const Reg prev = new_reg();
+        const Reg tag = new_reg();
+        emit(IRLoadLocal{prev, region.head});
+        auto it = std::find(region.arrays.begin(), region.arrays.end(), type);
+        emit(IRLoadConst{tag, it - region.arrays.begin()});
+        if (it == region.arrays.end()) region.arrays.push_back(type);
+        emit(IRSetField{record, prev, 0});
+        emit(IRSetField{record, tag, 8});
+        emit(IRSetField{record, ptr, 16});
+        emit(IRSetField{record, count, 24});
+        emit(IRStoreLocal{region.head, record});
+    }
+    emit(IRLabel{done});
+    return ptr;
+}
+
+void IRGenerator::emit_array_loop(Reg ptr, Reg count, const ast::Type* type, bool destroy) {
+    const Local cursor = new_local();
+    const Reg zero = new_reg();
+    const Reg one = new_reg();
+    const Reg size = new_reg();
+    emit(IRLoadConst{zero, 0});
+    emit(IRLoadConst{one, 1});
+    emit(IRLoadConst{size, type_size(type, &ctx)});
+    emit(IRStoreLocal{cursor, destroy ? count : zero});
+    const Label test = new_label();
+    const Label body = new_label();
+    const Label done = new_label();
+    emit(IRLabel{test});
+    const Reg i = new_reg();
+    const Reg more = new_reg();
+    emit(IRLoadLocal{i, cursor});
+    emit(IRBinary{IRBinaryOp::NotEq, more, i, destroy ? zero : count, TypeKind::U64});
+    emit(IRBranch{more, body, done});
+    emit(IRLabel{body});
+    const Reg next = new_reg();
+    const Reg offset = new_reg();
+    const Reg elem = new_reg();
+    emit(IRBinary{destroy ? IRBinaryOp::Sub : IRBinaryOp::Add, next, i, one, TypeKind::U64});
+    emit(IRBinary{IRBinaryOp::Mul, offset, destroy ? next : i, size, TypeKind::U64});
+    emit(IRBinary{IRBinaryOp::Add, elem, ptr, offset, TypeKind::U64});
+    if (destroy) {
+        emit_struct_dtor(elem, type);
+    } else {
+        const auto mark = dtor_stack.size();
+        emit_struct_ctor(elem, type, true);
+        finish_temporaries(mark);
+    }
+    emit(IRStoreLocal{cursor, next});
+    emit(IRJump{test});
+    emit(IRLabel{done});
+}
+
+void IRGenerator::drain_arrays(RegionInfo& region, Reg limit) {
+    const Reg resume = new_reg();
+    emit(IRLoadConst{resume, static_cast<int64_t>(region.exits.size())});
+    emit(IRStoreLocal{region.resume, resume});
+    emit(IRStoreLocal{region.limit, limit});
+    emit(IRJump{region.cleanup});
+    region.exits.push_back(new_label());
+    emit(IRLabel{region.exits.back()});
+}
+
+void IRGenerator::emit_region_cleanup(const RegionInfo& region) {
+    // A previous iteration may have reached sites below an early return.
+    if (region.exits.empty()) return;
+    const Label after = new_label();
+    if (!current_terminated) emit(IRJump{after});
+    emit(IRLabel{region.cleanup});
+    if (!region.arrays.empty()) {
+        const Label test = new_label();
+        const Label body = new_label();
+        const Label done = new_label();
+        const Reg head = new_reg();
+        emit(IRLabel{test});
+        emit(IRLoadLocal{head, region.head});
+        const Reg limit = new_reg();
+        const Reg more = new_reg();
+        emit(IRLoadLocal{limit, region.limit});
+        emit(IRBinary{IRBinaryOp::NotEq, more, head, limit, TypeKind::U64});
+        emit(IRBranch{more, body, done});
+        emit(IRLabel{body});
+        const Reg prev = new_reg();
+        const Reg tag = new_reg();
+        const Reg ptr = new_reg();
+        const Reg count = new_reg();
+        emit(IRGetField{prev, head, 0});
+        emit(IRGetField{tag, head, 8});
+        emit(IRGetField{ptr, head, 16});
+        emit(IRGetField{count, head, 24});
+        emit(IRStoreLocal{region.head, prev});
+        for (size_t i = 0; i < region.arrays.size(); ++i) {
+            const Reg id = new_reg();
+            const Reg match = new_reg();
+            const Label drop = new_label();
+            const Label skip = new_label();
+            emit(IRLoadConst{id, static_cast<int64_t>(i)});
+            emit(IRBinary{IRBinaryOp::Eq, match, tag, id, TypeKind::U64});
+            emit(IRBranch{match, drop, skip});
+            emit(IRLabel{drop});
+            emit_array_loop(ptr, count, region.arrays[i], true);
+            emit(IRJump{test});
+            emit(IRLabel{skip});
+        }
+        emit(IRJump{test});
+        emit(IRLabel{done});
+    }
+    const Reg resume = new_reg();
+    emit(IRLoadLocal{resume, region.resume});
+    for (size_t i = 0; i + 1 < region.exits.size(); ++i) {
+        const Reg id = new_reg();
+        const Reg match = new_reg();
+        const Label next = new_label();
+        emit(IRLoadConst{id, static_cast<int64_t>(i)});
+        emit(IRBinary{IRBinaryOp::Eq, match, resume, id, TypeKind::U64});
+        emit(IRBranch{match, region.exits[i], next});
+        emit(IRLabel{next});
+    }
+    emit(IRJump{region.exits.back()});
+    if (!current_terminated) emit(IRLabel{after});
 }
 
 std::string IRGenerator::implicit_call_mangled(const ast::CallExpr& call) {
@@ -1624,12 +1920,23 @@ const ast::Type* IRGenerator::expr_static_type(const ast::Expr& expr) {
             }
             return nullptr;
         },
+        [&](const ast::BinaryExpr& b) -> const ast::Type* {
+            if (!current_type_subst || !expr.resolved_type || !is_numeric_kind(expr.resolved_type->kind))
+                return expr.resolved_type;
+            const auto* lhs = expr_static_type(*b.lhs);
+            const auto* rhs = expr_static_type(*b.rhs);
+            if (!lhs || !rhs) return expr.resolved_type;
+            return ctx.types.get_builtin(binary_common_kind(lhs->kind, rhs->kind));
+        },
+        [&](const ast::ShiftExpr& shift) -> const ast::Type* {
+            return expr_static_type(*shift.lhs);
+        },
         [&](const ast::UnaryExpr& u) -> const ast::Type* {
             if (u.op == ast::UnaryOp::AddrOf) {
                 const ast::Type* operand = expr_static_type(*u.operand);
                 return operand ? ctx.types.get_pointer(operand) : nullptr;
             }
-            return expr.resolved_type;
+            return expr_static_type(*u.operand);
         },
         [&](const ast::CastExpr& c) -> const ast::Type* {
             const ast::Type* target = c.target;
@@ -1792,7 +2099,21 @@ const ast::Type* IRGenerator::struct_init_type(const ast::StructInitExpr& node) 
     return struct_type;
 }
 
-uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
+Reg IRGenerator::gen_expr(const ast::Expr& expr) {
+    const Reg value = gen_raw_expr(expr);
+    if (std::holds_alternative<ast::StructInitExpr>(expr.kind) ||
+        std::holds_alternative<ast::CallExpr>(expr.kind)) {
+        const auto* type = expr_static_type(expr);
+        if (ctx.symbols.has_lifecycle(type, true)) {
+            const Local temp = new_local();
+            emit(IRStoreLocal{temp, value});
+            register_struct_dtor(temp, type);
+        }
+    }
+    return value;
+}
+
+Reg IRGenerator::gen_raw_expr(const ast::Expr& expr) {
     ErrorLocationScope location_scope(ctx.errors, expr.loc);
 
     auto lookup_local = [&](const std::string& name, uint32_t& local_out, const ast::Type*& type_out) -> bool {
@@ -1928,7 +2249,7 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
             const ast::Type* type = nullptr;
 
             if (lookup_local(node.name, local, type)) {
-                (void)type;
+                check_live(local, node.name);
                 const uint32_t dst = new_reg();
                 emit(IRLoadLocal{ dst, local });
                 return dst;
@@ -2059,6 +2380,7 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
                         auto it = local_scopes[i].find(var->name);
                         if (it != local_scopes[i].end()) {
                             const uint32_t local = it->second;
+                            check_live(local, var->name);
                             const uint32_t dst = new_reg();
                             // Struct locals store a pointer via IRAlloca — the local IS the pointer
                             if (var_type && var_type->kind == ast::TypeKind::Struct) {
@@ -2121,6 +2443,20 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
                 ctx.errors.add("Assignment target or value is missing"); return 0;
             }
 
+            const auto* root = node.target;
+            while (const auto* field = std::get_if<ast::FieldExpr>(&root->kind)) root = field->base;
+            if (auto* e = owner(*root); e && e->borrow == Borrow::None)
+                e->borrow = Borrow::Expression;
+            const auto* target = expr_static_type(*node.target);
+            if (!target) target = node.target->resolved_type;
+            if (target && target->kind == TypeKind::Struct) {
+                const Reg dst = gen_expr(*node.target);
+                const Reg src = gen_expr_as(*node.value, target);
+                if (ctx.symbols.has_lifecycle(target, true)) emit_struct_dtor(dst, target);
+                copy_struct(dst, src, target);
+                return dst;
+            }
+
             if (const auto* var = std::get_if<ast::VarExpr>(&node.target->kind)) {
                 for (int i = static_cast<int>(local_scopes.size()) - 1; i >= 0; --i) {
                     auto it = local_scopes[i].find(var->name);
@@ -2145,19 +2481,6 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
                             const uint32_t self_ptr = new_reg();
                             emit(IRLoadLocal{ self_ptr, self_local });
 
-                            // Struct-typed fields live inline in the receiver,
-                            // so copy the source object qword by qword instead
-                            // of storing the source pointer into the field.
-                            if (field.second->kind == ast::TypeKind::Struct) {
-                                const uint32_t v = gen_expr_as(*node.value, field.second);
-                                for (uint32_t sub : struct_flat_offsets(field.second, ctx)) {
-                                    const uint32_t part = new_reg();
-                                    emit(IRGetField{ part, v, sub });
-                                    emit(IRSetField{ self_ptr, part, static_cast<uint32_t>(field.first + sub) });
-                                }
-                                return v;
-                            }
-
                             const uint32_t v = gen_expr_as(*node.value, field.second);
                             emit(IRSetField{ self_ptr, v, field.first });
                             return v;
@@ -2181,21 +2504,7 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
                 if (git != global_ids.end()) {
                     const ast::Type* type = canonicalize_ir_type(ctx, symbol_type(*sym));
                     const uint32_t v = gen_expr_as(*node.value, type);
-                    if (type && type->kind == ast::TypeKind::Struct) {
-                        // Globals hold struct data inline (see register_global),
-                        // while struct expressions evaluate to a pointer to the
-                        // value. Copy every qword into the global instead of
-                        // writing the source address into its first field.
-                        const uint32_t dst = new_reg();
-                        emit(IRLoadGlobalAddr{ dst, git->second });
-                        for (uint32_t offset : struct_flat_offsets(type, ctx)) {
-                            const uint32_t part = new_reg();
-                            emit(IRGetField{ part, v, offset });
-                            emit(IRSetField{ dst, part, offset });
-                        }
-                    } else {
-                        emit(IRStoreGlobal{ git->second, v });
-                    }
+                    emit(IRStoreGlobal{git->second, v});
                     return v;
                 }
 
@@ -2203,18 +2512,7 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
             }
 
             if (const auto* field = std::get_if<ast::FieldExpr>(&node.target->kind)) {
-                const uint32_t base = [&]() -> uint32_t {
-                    if (const auto* bv = std::get_if<ast::VarExpr>(&field->base->kind)) {
-                        uint32_t loc = 0;
-                        const ast::Type* t = nullptr;
-                        if (lookup_local(bv->name, loc, t)) {
-                            const uint32_t d = new_reg();
-                            emit(IRLoadLocal{ d, loc });
-                            return d;
-                        }
-                    }
-                    return gen_expr(*field->base);
-                }();
+                const uint32_t base = gen_expr(*field->base);
                 // Use the current instantiation type, not the one in the shared AST.
                 const ast::Type* base_type = expr_static_type(*field->base);
                 if (!base_type) {
@@ -2224,16 +2522,6 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
                 const auto [offset, field_type] = resolve_struct_field(ctx, base_type, field->field);
 
                 const uint32_t v = gen_expr_as(*node.value, field_type);
-
-                if (field_type && field_type->kind == ast::TypeKind::Struct) {
-                    const auto flat = struct_flat_offsets(field_type, ctx);
-                    for (uint32_t sub : flat) {
-                        const uint32_t src_val = new_reg();
-                        emit(IRGetField{src_val, v, sub});
-                        emit(IRSetField{base, src_val, static_cast<uint32_t>(offset + sub)});
-                    }
-                    return v;
-                }
 
                 emit(IRSetField{
                     base,
@@ -2264,23 +2552,6 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
                 uint32_t elem_size = type_size(elem_type, &ctx);
                 const uint32_t v = gen_expr_as(*node.value, elem_type);
 
-                if (elem_type && elem_type->kind == ast::TypeKind::Struct) {
-                    const uint32_t sz = new_reg();
-                    emit(IRLoadConst{sz, static_cast<int64_t>(elem_size)});
-                    const uint32_t scaled = new_reg();
-                    emit(IRBinary{IRBinaryOp::Mul, scaled, idx, sz, ast::TypeKind::U64});
-                    const uint32_t addr = new_reg();
-                    emit(IRBinary{IRBinaryOp::Add, addr, base, scaled, ast::TypeKind::U64});
-
-                    const auto flat = struct_flat_offsets(elem_type, ctx);
-                    for (uint32_t sub : flat) {
-                        const uint32_t src_val = new_reg();
-                        emit(IRGetField{src_val, v, sub});
-                        emit(IRSetField{addr, src_val, sub});
-                    }
-                    return v;
-                }
-
                 emit(IRStoreElement{base, idx, v, elem_size});
                 return v;
             }
@@ -2297,37 +2568,6 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
             }
 
             const auto [offset, field_type] = resolve_struct_field(ctx, base_type, node.field);
-
-            // Auto-deref references and pointers for attribute lookup
-            if (base_type && (base_type->kind == ast::TypeKind::Reference ||
-                              base_type->kind == ast::TypeKind::Pointer) &&
-                base_type->pointed) {
-                base_type = base_type->pointed;
-            }
-
-            // Emit attribute lowering for struct field reads (init-only)
-            if (base_type && base_type->kind == ast::TypeKind::Struct) {
-                auto* sym = lookup_struct(ctx, base_type->struct_name);
-                if (sym) {
-                    bool has_init;
-                    for(const auto& attr: sym->attributes){
-                        if(attr.name == "init"){
-                            has_init = true;
-                            break;
-                        }
-                    }
-                    // Now, there is only 1 runtime attribute - @init, which set all variable values to 0 as T;
-                    // If you want to add another runtime attribute, rewrite this code
-                    auto* ss = std::get_if<quant::symb_t::StructSymbol>(&sym->data);
-                    if (ss) {
-                        for (size_t i = 0; i < ss->field_names.size(); ++i) {
-                            if (ss->field_names[i] == node.field) {
-
-                            }
-                        }
-                    }
-                }
-            }
 
             // Struct-typed fields are stored inline at their cumulative byte offset;
             // return the address of the sub-object so chained field access /
@@ -2415,7 +2655,7 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
                     }
                     const ast::Type* param_type = nullptr;
                     if (ov && i < ov->arg_types.size()) param_type = ov->arg_types[i];
-                    args.push_back(gen_expr_as(*arg, param_type));
+                    args.push_back(gen_expr_as(*arg, param_type, true));
                 }
 
                 const uint32_t dst = new_reg();
@@ -2443,6 +2683,8 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
                         ctx.errors.add("Method call on non-struct type: " + mf->field); return 0;
                     }
 
+                    if (auto* e = owner(*mf->base); e && e->borrow == Borrow::None)
+                        e->borrow = Borrow::Expression;
                     const uint32_t self_reg = gen_expr(*mf->base);
                     return emit_method_call(base_type->struct_name, mf->field, self_reg, true);
                 }
@@ -2457,30 +2699,15 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
                         if (!type_expr || !type_expr->type) {
                             ctx.errors.add("First argument to alloc must be a type, e.g. alloc(i32, 10)"); return 0;
                         }
-                        uint32_t elem_size = type_size(type_expr->type, &ctx);
-                        if (elem_size == 0) {
-                            ctx.errors.add("Cannot allocate element of unknown size"); return 0;
-                        }
-                        const uint32_t count = gen_expr(*node.args[1]);
-                        const uint32_t elem_reg = new_reg();
-                        emit(IRLoadConst{elem_reg, static_cast<int64_t>(elem_size)});
-                        const uint32_t total = new_reg();
-                        emit(IRBinary{IRBinaryOp::Mul, total, count, elem_reg, ast::TypeKind::U64});
-
-                        const uint32_t dst = new_reg();
-                        const auto& ri = region_stack.back();
-                        emit(IRRegionAlloc{dst, total, ri.region_local});
-                        return dst;
+                        const auto* type = type_expr->type;
+                        if (current_type_subst) type = ctx.types.substitute_type(type, *current_type_subst);
+                        return gen_typed_alloc(canonicalize_ir_type(ctx, type), gen_expr(*node.args[1]));
                     }
 
                     if (node.args.size() != 1 || !node.args[0]) {
                         ctx.errors.add("alloc takes 1 argument (bytes) or 2 arguments (type, count)"); return 0;
                     }
-                    const uint32_t size = gen_expr(*node.args[0]);
-                    const uint32_t dst = new_reg();
-                    const auto& ri = region_stack.back();
-                    emit(IRRegionAlloc{dst, size, ri.region_local});
-                    return dst;
+                    return gen_typed_alloc(ctx.types.get_builtin(TypeKind::U8), gen_expr(*node.args[0]));
                 }
             }
 
@@ -2557,7 +2784,7 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
                 } else if (ov && i < ov->arg_types.size()) {
                     param_type = ov->arg_types[i];
                 }
-                args.push_back(gen_expr_as(*arg, param_type));
+                args.push_back(gen_expr_as(*arg, param_type, true));
             }
 
             uint32_t func_id = 0;
@@ -2682,43 +2909,24 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
             const uint32_t ptr = new_reg();
             emit(IRAlloca{ ptr, static_cast<uint32_t>(current_func ? current_func->extra_stack : 0) });
 
-            // `T{}` zero-initializes all fields, including nested structs.
-            // Each flattened 8-byte slot is initialized with zero.
             if (node.args.empty()) {
-                const uint32_t zero = new_reg();
-                emit(IRLoadConst{ zero, 0 });
-                for (uint32_t off : struct_flat_offsets(struct_type, ctx)) {
-                    emit(IRSetField{ ptr, zero, off });
-                }
+                emit_struct_ctor(ptr, struct_type, false);
                 return ptr;
             }
 
-            // Initialize each field by position
-            auto* sym = lookup_struct(ctx, struct_type->struct_name);
-            const std::vector<const ast::Type*>* field_types = nullptr;
-            if (sym) {
-                if (auto* ss = std::get_if<quant::symb_t::StructSymbol>(&sym->data)) {
-                    field_types = &ss->field_types;
-                }
+            const auto* ss = ctx.symbols.struct_info(struct_type);
+            if (!ss || ss->field_types.size() != node.args.size()) {
+                ctx.errors.add("Invalid struct layout: " + struct_type->struct_name);
+                return 0;
             }
             for (size_t i = 0; i < node.args.size(); ++i) {
-                const ast::Type* field_type = (field_types && i < field_types->size()) ? (*field_types)[i] : nullptr;
-                const uint32_t val = gen_expr_as(*node.args[i], field_type);
-                quant::symb_t::StructSymbol* ss_target =
-                    sym ? std::get_if<quant::symb_t::StructSymbol>(&sym->data) : nullptr;
-                const uint32_t foff = struct_base_offset(ss_target, i, ctx);
-                if (field_type && field_type->kind == ast::TypeKind::Struct) {
-                    const auto flat = struct_flat_offsets(field_type, ctx);
-                    for (uint32_t sub : flat) {
-                        const uint32_t src_val = new_reg();
-                        emit(IRGetField{src_val, val, sub});
-                        emit(IRSetField{ptr, src_val, static_cast<uint32_t>(foff + sub)});
-                    }
-                } else {
-                    emit(IRSetField{ ptr, val, foff });
-                }
+                const auto* field = ss->field_types[i];
+                const Reg value = gen_expr_as(*node.args[i], field);
+                const uint32_t offset = struct_base_offset(ss, i, ctx);
+                if (field->kind == TypeKind::Struct) copy_struct(field_address(ptr, offset), value, field);
+                else emit(IRSetField{ptr, value, offset});
             }
-
+            emit_struct_hook(ptr, struct_type, false);
             return ptr;
         },
 
@@ -2796,7 +3004,12 @@ uint32_t IRGenerator::gen_expr(const ast::Expr& expr) {
     }, expr.kind);
 }
 
-Reg IRGenerator::gen_expr_as(const ast::Expr& expr, const ast::Type* target) {
+Reg IRGenerator::gen_expr_as(const ast::Expr& expr, const ast::Type* target, bool argument) {
+    if (const auto* u = std::get_if<ast::UnaryExpr>(&expr.kind); u && u->op == ast::UnaryOp::AddrOf) {
+        auto* e = owner(*u->operand);
+        if (e && e->borrow != Borrow::Stored)
+            e->borrow = argument ? Borrow::Expression : Borrow::Stored;
+    }
     const ast::Type* saved_expected = struct_init_expected;
     if (target && target->kind == ast::TypeKind::Struct) {
         if (const auto* si = std::get_if<ast::StructInitExpr>(&expr.kind)) {
@@ -2807,8 +3020,10 @@ Reg IRGenerator::gen_expr_as(const ast::Expr& expr, const ast::Type* target) {
         }
     }
 
-    const uint32_t v = gen_expr(expr);
+    const bool owning = ctx.symbols.has_lifecycle(target, true);
+    const Reg v = owning ? gen_raw_expr(expr) : gen_expr(expr);
     struct_init_expected = saved_expected;
+    if (owning) transfer(expr);
     if (!target) return v;
 
     const ast::Type* src = expr_static_type(expr);

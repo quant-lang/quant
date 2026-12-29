@@ -151,8 +151,6 @@ bool else_if_chain_terminates(const ast::ElseIfStmt* branch) {
 bool stmt_terminates(const ast::Stmt& stmt) {
     return std::visit(overloaded{
         [](const ast::ReturnStmt&) { return true; },
-        [](const ast::BreakStmt&) { return true; },
-        [](const ast::ContinueStmt&) { return true; },
         [](const ast::IfStmt& n) {
             if (!block_terminates(n.then_block)) return false;
             if (n.else_if) return else_if_chain_terminates(n.else_if);
@@ -1207,6 +1205,10 @@ const ast::Type* SemanticAnalyzer::canonicalize_struct_type(const ast::Type* typ
             return es->type;
         }
     }
+    if (type->type_args.empty()) {
+        auto* ss = ctx.symbols.struct_info(type);
+        if (ss && !ss->qualified_name.empty()) return ctx.types.get_struct(ss->qualified_name);
+    }
     // Keep the existing handling for qualified structs.
     if (base.find("::") != std::string::npos) {
         if (args_changed) {
@@ -1663,6 +1665,9 @@ void SemanticAnalyzer::analyze_var_decl(ast::VarDecl& var, const SourceLocation&
         }
     }
 
+    const size_t errors = ctx.errors.count();
+    prepare_lifecycle(resolved_type, loc);
+    if (ctx.errors.count() != errors) return;
     bool initializer_ok = true;
     if (var.value) {
         // Give implicit `{...}` initializers the declared type. Refresh it
@@ -1720,7 +1725,7 @@ void SemanticAnalyzer::analyze_var_decl(ast::VarDecl& var, const SourceLocation&
                 seed_struct_field_defaults(ctx, *vs);
                 // Full value initialization or explicit @init means the whole
                 // struct object (all fields) is initialized.
-                if (var.value != nullptr || (has_init && !var.value)) {
+                if (var.value || has_init || ctx.symbols.has_lifecycle(resolved_type)) {
                     mark_all_struct_fields_initialized(ctx, *vs);
                 }
             }
@@ -1764,21 +1769,18 @@ void SemanticAnalyzer::analyze_var_decl(ast::VarDecl& var, const SourceLocation&
 }
 
 void SemanticAnalyzer::analyze_struct_decl(ast::StructDecl& str, const SourceLocation& loc) {
-    if (!str.type_params.empty()) {
-        // Generic struct - fields may reference type params;
-        // skip deep analysis, concrete instances are checked at instantiation.
-        return;
-    }
-
     std::unordered_set<std::string> seen;
 
     for (auto& value : str.fields) {
         if (auto* func = std::get_if<ast::FuncStmt>(&value)) {
-            analyze_func(*func);
-
+            if (str.type_params.empty()) analyze_func(*func, loc);
+            if (has_attr(func->attributes, "ctor") && has_attr(func->attributes, "dtor")) {
+                ctx.errors.add(loc, "A method cannot be both @ctor and @dtor");
+            }
             for (const auto& attr : func->attributes) {
                 if (attr.name != "ctor" && attr.name != "dtor") continue;
 
+                if (!str.type_params.empty()) analyze_attribute(attr, attrs::AttributeTarget::Function, loc);
                 auto*& slot = attr.name == "ctor" ? str.ctor_func : str.dtor_func;
                 const char* kind = attr.name == "ctor" ? "constructor" : "destructor";
                 if (slot) {
@@ -1787,6 +1789,14 @@ void SemanticAnalyzer::analyze_struct_decl(ast::StructDecl& str, const SourceLoc
                 }
                 if (func->is_extern) {
                     ctx.errors.add(loc, "Struct " + std::string(kind) + " cannot be extern: " + str.name + "::" + func->name);
+                    continue;
+                }
+                if (has_attr(func->attributes, "entry") || has_attr(func->attributes, "export")) {
+                    ctx.errors.add(loc, "Lifecycle methods cannot be entry points or exports");
+                    continue;
+                }
+                if (!func->body) {
+                    ctx.errors.add(loc, "Struct " + std::string(kind) + " requires a body");
                     continue;
                 }
                 if (!func->type_params.empty()) {
@@ -1802,16 +1812,11 @@ void SemanticAnalyzer::analyze_struct_decl(ast::StructDecl& str, const SourceLoc
                     continue;
                 }
                 slot = func;
-                if (auto* ssym = ctx.symbols.lookup(str.name)) {
-                    if (auto* ss = std::get_if<symb_t::StructSymbol>(&ssym->data)) {
-                        if (attr.name == "ctor") ss->ctor_method = func->name;
-                        else ss->dtor_method = func->name;
-                    }
-                }
             }
             continue;
         }
 
+        if (!str.type_params.empty()) continue;
         const auto& field = std::get<ast::StructField>(value);
 
         if (!seen.insert(field.name).second) {
@@ -1831,6 +1836,7 @@ void SemanticAnalyzer::analyze_struct_decl(ast::StructDecl& str, const SourceLoc
         }
 
         if (field.default_value) {
+            apply_struct_init_expected(field.default_value, field.type);
             const ast::Type* dt = analyze_expr(field.default_value);
             if (!dt) {
                 return;
@@ -1889,6 +1895,10 @@ void SemanticAnalyzer::analyze_return(const ast::ReturnStmt& ret, const SourceLo
     }
 
     if (!value_type) return;
+    if (!ret.value && current_function_return_type->kind != TypeKind::Void) {
+        ctx.errors.add(loc, "Non-void return requires a value");
+        return;
+    }
 
     if (ret.value) {
         AssignCheck chk = check_assignable_value(ctx, current_function_return_type, ret.value);
@@ -1944,6 +1954,9 @@ void SemanticAnalyzer::analyze_func(const ast::FuncStmt& func, const SourceLocat
 
     for (const auto& attr : func.attributes) {
         analyze_attribute(attr, attrs::AttributeTarget::Function, loc);
+        if (!func.struct_name && (attr.name == "ctor" || attr.name == "dtor")) {
+            ctx.errors.add(loc, "@" + attr.name + " requires a struct method");
+        }
     }
 
     for (const auto& attr : func.attributes) {
@@ -2001,9 +2014,15 @@ void SemanticAnalyzer::analyze_func(const ast::FuncStmt& func, const SourceLocat
         return;
     }
 
-    if (!func.body) {
-        return;
+    prepare_lifecycle(func.return_type, loc);
+    if (func.is_extern && ctx.symbols.has_lifecycle(func.return_type, true))
+        ctx.errors.add(loc, "Extern functions cannot return owning struct values");
+    for (const auto& arg : func.args) {
+        prepare_lifecycle(arg.type, loc);
+        if (func.is_extern && ctx.symbols.has_lifecycle(arg.type, true))
+            ctx.errors.add(loc, "Extern functions cannot take owning struct values");
     }
+    if (!func.body) return;
 
     const ast::Type* prev_return_type = current_function_return_type;
     current_function_return_type = func.return_type;
@@ -2268,6 +2287,11 @@ void SemanticAnalyzer::analyze_dynamic_stmt(ast::DynamicStmt& d, const SourceLoc
             analyze_func(*func, s->loc);
 
             for (const auto& attr : func->attributes) {
+                if ((attr.name == "onbegin" || attr.name == "onend") &&
+                    (!func->body || !func->args.empty() || !func->type_params.empty() ||
+                     func->return_type->kind != TypeKind::Void)) {
+                    ctx.errors.add(s->loc, "Dynamic hooks require a void body and no parameters");
+                }
                 if (attr.name == "onbegin") {
                     if (d.on_begin_func) {
                         ctx.errors.add(s->loc, "Dynamic construct has multiple @onbegin functions");
@@ -2502,7 +2526,26 @@ const ast::Type* SemanticAnalyzer::method_field_type(const std::string& name) co
     return nullptr;
 }
 
-void SemanticAnalyzer::ensure_generic_struct_instantiated(const ast::Type* struct_type) {
+void SemanticAnalyzer::prepare_lifecycle(const ast::Type* type, const SourceLocation& loc) {
+    std::unordered_set<const ast::Type*> active;
+    auto visit = [&](auto&& self, const ast::Type* t) -> void {
+        if (!t || t->kind != TypeKind::Struct) return;
+        if (!active.insert(t).second) {
+            ctx.errors.add(loc, "Recursive inline field in " + t->struct_name);
+            return;
+        }
+        if (!t->type_args.empty()) ensure_generic_struct_instantiated(t);
+        if (auto* ss = ctx.symbols.struct_info(t)) {
+            for (auto* field : ss->field_types) self(self, field);
+        }
+        active.erase(t);
+    };
+    visit(visit, type);
+}
+
+void SemanticAnalyzer::ensure_generic_struct_instantiated(
+    const ast::Type* struct_type, const std::string& method
+) {
     if (!struct_type || struct_type->kind != TypeKind::Struct) {
         return;
     }
@@ -2520,6 +2563,11 @@ void SemanticAnalyzer::ensure_generic_struct_instantiated(const ast::Type* struc
         return;
     }
 
+    if (ctx.instantiated_generic_methods.count(mangled + "::" + method)) return;
+    if (!method.empty()) {
+        instantiate_generic_methods(mangled, struct_type->type_args, method, def);
+        return;
+    }
     if (!ctx.types.try_instantiate(mangled, struct_type->type_args)) {
         return;
     }
@@ -2534,22 +2582,17 @@ void SemanticAnalyzer::ensure_generic_struct_instantiated(const ast::Type* struc
         field_attrs ? *field_attrs : std::vector<std::vector<ast::Attribute>>{}
     );
 
-    instantiate_generic_methods(mangled, struct_type->type_args, base, def);
+    instantiate_generic_methods(mangled, struct_type->type_args, method, def);
 }
 
 void SemanticAnalyzer::instantiate_generic_methods(
     const std::string& struct_name,
     const std::vector<const Type*>& type_args,
-    const std::string& base_name,
+    const std::string& requested,
     const types::GenericStructDef* def
 ) {
-    if (!def || def->methods.empty()) {
-        return;
-    }
-    if (ctx.instantiated_generic_methods.count(struct_name)) {
-        return;
-    }
-    ctx.instantiated_generic_methods.insert(struct_name);
+    if (!def || def->methods.empty()) return;
+    if (!ctx.instantiated_generic_methods.insert(struct_name + "::" + requested).second) return;
 
     // Substitution map: generic param -> concrete type arg. Canonicalize each
     // arg so struct types are qualified the same way declaration types are.
@@ -2570,7 +2613,19 @@ void SemanticAnalyzer::instantiate_generic_methods(
             continue;
         }
 
-        const std::string mkey = struct_name + "::" + method.name;
+        auto* ss = ctx.symbols.struct_info(ctx.types.get_struct(struct_name));
+        if (ss && requested.empty()) {
+            ss->method_names.push_back(method.name);
+            if (has_attr(method.attributes, "ctor")) ss->ctor_method = method.name;
+            if (has_attr(method.attributes, "dtor")) ss->dtor_method = method.name;
+        }
+        // Instantiating the hooks must not force unused copying methods.
+        if (requested.empty()) {
+            if (!has_attr(method.attributes, "ctor") && !has_attr(method.attributes, "dtor")) continue;
+            ctx.instantiated_generic_methods.insert(struct_name + "::" + method.name);
+        } else if (method.name != requested) {
+            continue;
+        }
 
         std::vector<std::string> mpath = support::split_path(struct_name);
         mpath.back() = mpath.back() + "::" + method.name;
@@ -2597,19 +2652,6 @@ void SemanticAnalyzer::instantiate_generic_methods(
         if (auto* ns = ctx.symbols.resolve_namespace(ns_path)) {
             auto it = ns->symbols.find(mpath.back());
             if (it != ns->symbols.end()) mark_overloaded_function(ctx, *it->second, mpath);
-        }
-
-        if (auto* s_sym = lookup_struct(ctx, struct_name)) {
-            if (auto* ss = std::get_if<symb_t::StructSymbol>(&s_sym->data)) {
-                if (std::find(ss->method_names.begin(), ss->method_names.end(), method.name)
-                        == ss->method_names.end()) {
-                    ss->method_names.push_back(method.name);
-                }
-                for (const auto& a : method.attributes) {
-                    if (a.name == "ctor") ss->ctor_method = method.name;
-                    else if (a.name == "dtor") ss->dtor_method = method.name;
-                }
-            }
         }
 
         // Build the concrete FuncStmt for body analysis and IR generation.
@@ -2659,6 +2701,7 @@ const ast::Type* SemanticAnalyzer::analyze_method_call(const ast::CallExpr& call
                                                        const std::string& struct_name,
                                                        const std::string& method_name,
                                                        const SourceLocation& loc) {
+    ensure_generic_struct_instantiated(ctx.types.get_struct(struct_name), method_name);
     // `struct_name` may be module-canonicalized. Method symbols live in the
     // struct's module namespace under "<struct>::<method>", so resolve the
     // qualified path with the method name appended to the last component.
@@ -2714,6 +2757,10 @@ const ast::Type* SemanticAnalyzer::analyze_method_call(const ast::CallExpr& call
         }
     }
 
+    if (has_attr(ov->attributes, "ctor") || has_attr(ov->attributes, "dtor")) {
+        ctx.errors.add(loc, "Lifecycle methods cannot be called explicitly");
+        return nullptr;
+    }
     check_visibility(*sym, ov->attributes,
                      module_namespace.empty() ? "::" : support::join_namespace(module_namespace),
                      loc);
@@ -3217,6 +3264,9 @@ const ast::Type* SemanticAnalyzer::analyze_call(const ast::CallExpr& call,
                 return nullptr;
             }
             const ast::Type* elem_type = type_expr->type;
+            if (current_type_subst) elem_type = ctx.types.substitute_type(elem_type, *current_type_subst);
+            elem_type = canonicalize_struct_type(elem_type);
+            prepare_lifecycle(elem_type, loc);
             if (!elem_type) {
                 ctx.errors.add(call.args[0]->loc, "Invalid element type in alloc");
                 return nullptr;
@@ -3225,7 +3275,7 @@ const ast::Type* SemanticAnalyzer::analyze_call(const ast::CallExpr& call,
 
             const ast::Type* count_type = analyze_expr(call.args[1]);
             if (!count_type) return nullptr;
-            if (count_type->kind == TypeKind::Void) {
+            if (!is_int_kind(count_type->kind)) {
                 ctx.errors.add(call.args[1]->loc, "alloc count must be an integer");
                 return nullptr;
             }
@@ -3240,10 +3290,7 @@ const ast::Type* SemanticAnalyzer::analyze_call(const ast::CallExpr& call,
         const ast::Type* size_type = analyze_expr(call.args[0]);
         if (!size_type) return nullptr;
 
-        if (size_type->kind == TypeKind::Void ||
-            size_type->kind == TypeKind::Pointer ||
-            size_type->kind == TypeKind::Reference ||
-            size_type->kind == TypeKind::NullPtr) {
+        if (!is_int_kind(size_type->kind)) {
             ctx.errors.add(call.args[0]->loc, "alloc argument must be an integer (size in bytes)");
             return nullptr;
         }
@@ -3547,6 +3594,10 @@ const ast::Type* SemanticAnalyzer::analyze_call(const ast::CallExpr& call,
         }
     }
 
+    if (has_attr(ov->attributes, "ctor") || has_attr(ov->attributes, "dtor")) {
+        ctx.errors.add(loc, "Lifecycle methods cannot be called explicitly");
+        return nullptr;
+    }
     check_visibility(*sym, ov->attributes, call_name, loc);
 
     if (fs->overloads.size() > 1) {
@@ -3633,7 +3684,8 @@ const ast::Type* SemanticAnalyzer::analyze_struct_init(const ast::StructInitExpr
             auto expr = ast::Expr{*ns, node.type_ref->loc};
             auto path = support::flatten_path(&expr);
             std::string full_name = support::join_namespace(path);
-            struct_type = ctx.types.get_struct(full_name);
+            struct_type = node.type_args.empty() ? ctx.types.get_struct(full_name)
+                : ctx.types.get_deferred_generic(full_name, node.type_args);
         } else if (auto* te = std::get_if<ast::TypeExpr>(&node.type_ref->kind)) {
             struct_type = te->type;
         } else {
@@ -3655,10 +3707,8 @@ const ast::Type* SemanticAnalyzer::analyze_struct_init(const ast::StructInitExpr
         return nullptr;
     }
 
-    // Resolve generic struct if needed
-    if (!struct_type->type_args.empty()) {
-        ensure_generic_struct_instantiated(struct_type);
-    }
+    struct_type = canonicalize_struct_type(struct_type);
+    prepare_lifecycle(struct_type, loc);
 
     // Look up struct symbol
     auto* sym = lookup_struct(ctx, struct_type->struct_name);
@@ -3824,6 +3874,21 @@ const ast::Type* SemanticAnalyzer::analyze_cast(const ast::CastExpr& n,
             }
             break;
         case ast::CastKind::Bitcast:
+            if ((target->kind == TypeKind::Pointer || target->kind == TypeKind::Reference) &&
+                target->pointed && target->pointed->kind == TypeKind::Struct) {
+                prepare_lifecycle(target->pointed, loc);
+                if (ctx.symbols.has_lifecycle(target->pointed, true) &&
+                    !((value_type->kind == TypeKind::Pointer || value_type->kind == TypeKind::Reference) &&
+                      types_equal(value_type->pointed, target->pointed)) &&
+                    try_eval_const(n.value) != 0) {
+                    ctx.errors.add(loc, "Cannot treat raw storage as live owning objects");
+                    return nullptr;
+                }
+            }
+            if (ctx.symbols.has_lifecycle(value_type, true) || ctx.symbols.has_lifecycle(target, true)) {
+                ctx.errors.add(loc, "Cannot bitcast an owning struct value");
+                return nullptr;
+            }
             if (value_type->kind == TypeKind::Pointer || target->kind == TypeKind::Pointer ||
                 value_type->kind == TypeKind::Reference || target->kind == TypeKind::Reference) {
             } else if (type_size(value_type) != type_size(target)) {

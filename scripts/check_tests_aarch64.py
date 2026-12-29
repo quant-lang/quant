@@ -52,9 +52,13 @@ def main():
             # Skip library modules (files that contain a 'module' declaration)
             try:
                 with open(file, encoding="utf-8", errors="replace") as f:
-                    has_module = any(line.startswith("module ") for line in f)
+                    lines = f.readlines()
+                    has_module = any(line.startswith("module ") for line in lines)
             except OSError:
+                lines = []
                 has_module = False
+            expected = next((line[11:].split() for line in lines[:5] if line.startswith("// expect: ")), None)
+            diagnostic = next((line[10:].strip() for line in lines[:5] if line.startswith("// error: ")), "")
             if has_module:
                 skipped += 1
                 continue
@@ -66,15 +70,15 @@ def main():
             try:
                 proc = subprocess.run(
                     [qu, "--target", "aarch64", file, "-o", out],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
                 )
             except OSError as exc:
                 print(f"FATAL: cannot run compiler: {exc}", file=sys.stderr)
                 return 1
 
             if proc.returncode != 0:
-                if base_no_ext.endswith("_err"):
+                if proc.returncode == 1 and base_no_ext.endswith("_err") and diagnostic.encode() in proc.stdout:
                     expected_err += 1
                 else:
                     unexpected_err += 1
@@ -88,14 +92,21 @@ def main():
 
             # Run via qemu. time-expired = timeout, signal-death = segfault etc.
             try:
-                subprocess.run(
+                result = subprocess.run(
                     ["qemu-aarch64", out],
                     stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE if expected is not None else subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     timeout=10,
                 )
-                pass_count += 1
+                if result.returncode < 0:
+                    crash += 1
+                    crash_list.append(name)
+                elif expected is not None and (result.returncode or result.stdout.decode().split() != expected):
+                    crash += 1
+                    crash_list.append(f"{name}: exit {result.returncode}, stdout {result.stdout!r}")
+                else:
+                    pass_count += 1
             except subprocess.TimeoutExpired:
                 crash += 1
                 crash_list.append(name)
@@ -118,7 +129,7 @@ def main():
     print(f"  Expected errors:    {expected_err}")
     print(f"  UNEXPECTED errors:  {unexpected_err}")
     print(f"  UNEXPECTED passes:  {unexpected_ok}")
-    print(f"  CRASH/TIMEOUT:      {crash}")
+    print(f"  Runtime failures:   {crash}")
     print("========================================")
 
     if unexpected_err_list:
@@ -135,7 +146,7 @@ def main():
 
     if crash_list:
         print("")
-        print("Compiled but CRASHED or TIMED OUT:")
+        print("Runtime failures:")
         for f in crash_list:
             print(f"  - {f}")
 

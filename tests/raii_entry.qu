@@ -1,0 +1,26 @@
+// expect: start begin value local end global
+load "std::io";
+struct G {
+    @ctor void make() { std::io::println("start"); }
+    @dtor void drop() { std::io::println("global"); }
+}
+struct L {
+    @dtor void drop() { std::io::println("local"); }
+}
+
+dynamic {
+    mut G g;
+    @onbegin void begin() { std::io::println("begin"); }
+    @onend void finish() { std::io::println("end"); }
+}
+
+i32 result() {
+    std::io::println("value");
+    return 0;
+}
+
+@entry i32 run() {
+    mut L l;
+    if (true) { return result(); }
+    return 1;
+}

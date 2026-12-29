@@ -1,0 +1,31 @@
+// expect: open 7 7 7 close 7 open 8 open 9 close 8 close 9
+load "std::io";
+struct Handle {
+    mut i32 id;
+    @ctor void start() { std::io::println("open"); }
+    @dtor void stop() {
+        std::io::println("close");
+        std::io::println(id as str);
+    }
+}
+
+Handle make(i32 n) {
+    Handle h = {n};
+    std::io::println(h.id as str);
+    if (n > 0) { return h; }
+    return {0};
+}
+
+Handle relay(Handle h) { return h; }
+void use(Handle h) { std::io::println(h.id as str); }
+void borrow(&Handle h) { std::io::println(h.id as str); }
+
+i32 main() {
+    Handle a = relay(make(7));
+    Handle b = a;
+    borrow(&b);
+    use(b);
+    mut Handle c = make(8);
+    c = make(9);
+    return 0;
+}

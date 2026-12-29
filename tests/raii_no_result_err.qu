@@ -1,0 +1,4 @@
+// error: Non-void return requires a value
+struct A { @dtor void f() {} }
+A bad() { return; }
+void main() {}

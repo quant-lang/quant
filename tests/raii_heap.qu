@@ -1,0 +1,32 @@
+// expect: alloc 42 free alloc 42 free alloc 42 free
+load "std::io";
+load "std::heap";
+
+struct Owner {
+    mut *i32 data;
+    @ctor void start() {
+        data = std::heap::heap_malloc(4) as! *i32;
+        data[0] = 42;
+        std::io::println("alloc");
+    }
+    @dtor void stop() {
+        std::io::println(data[0] as str);
+        std::heap::heap_free(data as! *void);
+        std::io::println("free");
+    }
+}
+
+Owner make() {
+    mut Owner h;
+    return h;
+}
+
+i32 read(*Owner h) { return h.data[0]; }
+
+i32 main() {
+    for (mut i32 i = 0; i < 3; i++) {
+        Owner h = make();
+        if (read(&h) != 42) { return 1; }
+    }
+    return 0;
+}

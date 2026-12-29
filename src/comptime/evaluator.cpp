@@ -630,6 +630,10 @@ bool Evaluator::run_stmt(const ast::Stmt* stmt, Frame& frame) {
 
     return std::visit(overloaded{
         [&](const ast::VarDecl& n) -> bool {
+            if (ctx.symbols.has_lifecycle(n.type)) {
+                fail("object lifetimes require runtime execution");
+                return false;
+            }
             if (!n.value) {
                 declare(n.name, Value{});
                 return true;

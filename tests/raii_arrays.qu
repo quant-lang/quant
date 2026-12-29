@@ -1,0 +1,30 @@
+// expect: new new new 5 new new 8 7 6 2 1
+load "std::io";
+struct Elem {
+    mut i32 id;
+    @ctor void init() { std::io::println("new"); }
+    @dtor void drop() { std::io::println(id as str); }
+}
+i32 f(i32 n) {
+    region outer {
+        *void bytes = alloc(17);
+        mut *Elem a = alloc(Elem, n);
+        a[0].id = 1;
+        a[1].id = 2;
+        region inner {
+            mut *Elem b = alloc(Elem, 1);
+            b[0].id = 5;
+        }
+        for (mut i32 i = 0; i < 2; i++) {
+            mut *Elem e = alloc(Elem, 1);
+            e[0].id = 6 + i;
+        }
+        *Elem empty = alloc(Elem, 0);
+        std::io::println("8");
+        return a[1].id;
+    }
+}
+i32 main() {
+    if (f(2) != 2) { return 1; }
+    return 0;
+}

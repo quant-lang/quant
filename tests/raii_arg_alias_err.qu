@@ -1,0 +1,4 @@
+// error: Cannot transfer a borrowed owner
+struct A { i32 id; @dtor void drop() {} }
+void consume(*A p, A a) {}
+void main() { A a = {1}; consume(&a, a); }

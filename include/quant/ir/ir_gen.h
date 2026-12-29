@@ -41,7 +41,24 @@ struct IRGenerator {
     std::vector<size_t> break_dtor_marks;
     std::vector<size_t> continue_dtor_marks;
 
-    struct DtorEntry { Local local; const ast::Type* type; };
+    enum class Cleanup { Object, Region, Hook, Arrays };
+    enum class Borrow { None, Expression, Stored };
+    struct DtorEntry {
+        Local local;
+        const ast::Type* type;
+        Cleanup kind = Cleanup::Object;
+        bool moved = false;
+        Local snapshot = 0;
+        Borrow borrow = Borrow::None;
+    };
+    struct Startup {
+        const modules::Module* module;
+        const ast::VarDecl* var;
+        const ast::DynamicStmt* hooks;
+    };
+    const ast::FuncStmt* entry = nullptr;
+    std::vector<Startup> startup;
+    std::vector<bool> has_break;
     std::vector<DtorEntry> dtor_stack;
     std::vector<size_t> dtor_scope_marks;
 
@@ -77,7 +94,13 @@ struct IRGenerator {
 
     struct RegionInfo {
         Local region_local;  // local slot holding pointer to Region struct
-        size_t dtor_mark = 0;
+        Local head;
+        Local limit;
+        Local resume;
+        Label cleanup;
+        size_t depth;
+        std::vector<const ast::Type*> arrays;
+        std::vector<Label> exits;
     };
     std::vector<RegionInfo> region_stack;
 
@@ -90,6 +113,8 @@ struct IRGenerator {
     // Functions
 
     void gen_function(const ast::FuncStmt& fn);
+    void gen_body(const ast::FuncStmt& fn);
+    void gen_startup();
 
     // For runtime attributes. (Now there is only 1 runtime attribute - init)
     // void emit_attr_lowering(const std::string& var_name);
@@ -101,9 +126,23 @@ struct IRGenerator {
     void gen_block(const ast::Block& block);
     void gen_region(const ast::RegionStmt& reg);
     void emit_dtors_to(size_t mark);
-    void emit_struct_dtor(Local local, const ast::Type* type);
-    void emit_struct_ctor(Local local, const ast::Type* type);
+    void finish_temporaries(size_t mark);
+    Reg field_address(Reg base, uint32_t offset);
+    void copy_struct(Reg dst, Reg src, const ast::Type* type);
+    void emit_struct_hook(Reg ptr, const ast::Type* type, bool destroy);
+    void emit_struct_dtor(Reg ptr, const ast::Type* type);
+    void emit_struct_ctor(Reg ptr, const ast::Type* type, bool defaults);
     void register_struct_dtor(Local local, const ast::Type* type);
+    DtorEntry* owner(const ast::Expr& expr);
+    void transfer(const ast::Expr& expr);
+    void check_live(Local local, const std::string& name);
+    Reg gen_condition(const ast::Expr& expr);
+    Reg gen_raw_expr(const ast::Expr& expr);
+    void check_region(Reg valid, Local region);
+    Reg gen_typed_alloc(const ast::Type* type, Reg count);
+    void emit_array_loop(Reg ptr, Reg count, const ast::Type* type, bool destroy);
+    void drain_arrays(RegionInfo& region, Reg limit);
+    void emit_region_cleanup(const RegionInfo& region);
 
     // Expressions
 
@@ -111,7 +150,7 @@ struct IRGenerator {
 
     // Generate an expression and emit an implicit widening cast to `target`
     // when the value's type differs numerically from the destination type.
-    Reg gen_expr_as(const ast::Expr& expr, const ast::Type* target);
+    Reg gen_expr_as(const ast::Expr& expr, const ast::Type* target, bool argument = false);
 
 private:
 

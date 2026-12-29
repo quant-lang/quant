@@ -70,8 +70,7 @@ namespace quant {
 
         std::unordered_set<std::string> overloaded_function_names;
 
-        // Concrete generic struct names whose methods were already monomorphized
-        // (e.g. "Box$4"), so lazy method instantiation is idempotent.
+        // Concrete method keys, with an empty method name for lifecycle hooks.
         std::unordered_set<std::string> instantiated_generic_methods;
 
         ErrorBag errors;

@@ -1,0 +1,8 @@
+// error: Cannot treat raw storage
+load "std::vector";
+using std::vector;
+struct A { @dtor void stop() {} }
+void main() {
+    mut vec<A> v;
+    v.push(A{});
+}

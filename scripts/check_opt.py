@@ -109,6 +109,12 @@ def main():
                 results[lvl] = capture(exe, [], work, timeout)
             else:
                 ok = True
+                expected = next((line[11:].split() for line in head if line.startswith("// expect: ")), None)
+                if expected is not None:
+                    result = results[ref]
+                    if result["code"] != 0 or result["out"].split() != expected:
+                        fail_list.append(f"{rel} [{ref}]: expected {expected}, got {result}")
+                        ok = False
                 for lvl in levels:
                     r = results[ref]
                     t = results[lvl]

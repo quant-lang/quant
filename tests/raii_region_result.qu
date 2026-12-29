@@ -1,0 +1,20 @@
+// expect: live saved 42
+load "std::io";
+struct Result {
+    mut i32 value;
+    @ctor void start() { std::io::println("live"); }
+    @dtor void stop() { std::io::println(value as str); }
+}
+
+Result get() {
+    region r {
+        *i32 data = alloc(i32, 1);
+        data[0] = 42;
+        Result result = {data[0]};
+        return result;
+    }
+}
+void main() {
+    Result r = get();
+    std::io::println("saved");
+}

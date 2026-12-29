@@ -1,0 +1,3 @@
+// error: alloc count must be an integer
+struct A { i32 id; @dtor void drop() {} }
+void main() { region r { *A p = alloc(A, true); } }

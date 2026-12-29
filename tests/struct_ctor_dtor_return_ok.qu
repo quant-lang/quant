@@ -1,3 +1,4 @@
+// expect: body dtor
 load "std::io";
 using std::io;
 

@@ -1,0 +1,13 @@
+// expect: 3 2 1
+load "std::io";
+struct T {
+    i32 n;
+    @dtor void drop() { std::io::println(n as str); }
+}
+void main() {
+    T t = {1};
+    {
+        T t = {t.n + 1};
+        T last = {3};
+    }
+}

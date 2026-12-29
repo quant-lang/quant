@@ -1,0 +1,13 @@
+// expect: 1 2 3 2 1
+load "std::io";
+struct Leaf {
+    i32 n;
+    @ctor void start() { std::io::println(n as str); }
+    @dtor void stop() { std::io::println(n as str); }
+}
+struct Wrap {
+    Leaf first = {1};
+    Leaf other = Leaf{2};
+    @ctor void start() { std::io::println("3"); }
+}
+void main() { mut Wrap w; }

@@ -13,8 +13,8 @@
 //   using std::string;
 //
 //   void main() {
-//       mut string s = makestr("hello")
-//          .add(" world")
+//       mut string s = makestr("hello");
+//       s.add(" world")
 //          .add_char(33 as char);
 //       std::io::print(s.cstr());       // hello world!
 //       std::io::print(s.len() as str);  // 12
@@ -31,7 +31,7 @@
 //     buffer.
 //   - get and len are unchecked.
 //   - try_get is checked and returns option<char>.
-//   - free must be called to release memory.
+//   - free releases memory early and leaves an empty string.
 
 module "std::string";
 
@@ -149,6 +149,8 @@ struct string {
         res.add(other);
         return res;
     }
+
+    @dtor void release() { free(); }
 
     // free - release the backing allocation. free() on an empty string is a
     // no-op.

@@ -1,0 +1,25 @@
+// expect: ok 11 19 23
+load "std::io";
+load "std::string";
+load "std::vector";
+load "std::arena";
+using std::string;
+using std::vector;
+
+i32 main() {
+    string s = makestr("ok");
+    string t = s;
+    std::io::println(t.cstr());
+    mut vec<i32> v;
+    v.push(11);
+    mut vec<i32> w = v;
+    std::io::println(w.get(0) as str);
+    w.free();
+    w.push(19);
+    std::io::println(w.get(0) as str);
+    mut std::arena::Region r = std::arena::_create(4096);
+    *i32 data = r.bump(4) as! *i32;
+    data[0] = 23;
+    std::io::println(data[0] as str);
+    return 0;
+}

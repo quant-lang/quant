@@ -12,7 +12,7 @@ Quant is an imperative, statically-typed systems language. Syntax uses C-like br
 - All variables require explicit type annotations: `i32 x = 5;`
 - All functions require an explicit return type (`void` or the actual type).
 - No type inference for variables or return types.
-- No garbage collector, no RAII, no automatic destructors.
+- Structs support deterministic RAII with `@ctor` and `@dtor`. There is no garbage collector.
 - Memory is managed via regions (arena) and explicit heap calls.
 - `str` is an alias for `*char`; `char` is an alias for `u8`. Both are real
   pointers in the type system: a string literal fits any `*char` binding, `str`
@@ -50,7 +50,9 @@ Integer literals default to `i32` (or `u64` when the value exceeds `INT64_MAX`);
 
 ### Struct field layout
 
-**Critical invariant:** every struct field occupies exactly 8 bytes in memory, regardless of its actual type. A `bool` field and an `i64` field both consume 8 bytes. Fields are laid out in declaration order with no padding.
+Each scalar or pointer field occupies one eight-byte slot. Struct fields occupy
+their full inline layout in declaration order. Empty structs occupy one slot.
+Use `struct_base_offset` and `struct_flat_offsets` for access and transfers.
 
 ### Enums
 
@@ -69,19 +71,11 @@ C-style enums with `i32` values starting at 0. Variants are scoped: use `Color::
 
 ### @init
 
-`@init` suppresses the initialization check for immutable variables:
-
-```
-@init i32 x;
-// x is uninitialized, but the compiler trusts you.
-// Later assignment marks it as initialized.
-```
-
-Without `@init`, an immutable variable without an initializer is a compile error.
-
-`@init` does **not** zero memory. A local struct declared with `@init` holds
-indeterminate fields until every field is assigned, so factories in std
-(`string_empty`, `slice_empty`, `option_none`) set all fields explicitly.
+`AttrEvaluator` lowers scalar `@init` to a zero initializer. Aggregate
+markers let semantic analysis treat all fields as initialized. IR generation
+applies field defaults and zeroes remaining scalar slots on direct local
+construction. Empty literals always ignore defaults. Definite initialization
+checks still apply to ordinary unmarked struct locals.
 
 ---
 
@@ -148,17 +142,30 @@ region r {
 
 - `alloc(size)` - untyped allocation (bytes), returns `*void`.
 - `alloc(T, count)` - typed allocation, returns `*T`.
-- Nested regions are supported.
+- Each active region has its own cleanup entry. `alloc(T, count)` constructs
+  lifecycle elements in increasing index order. Destructible arrays have
+  a 32-byte in-region record (previous record, type tag, address, count).
+  A zero count adds no record. Runtime records cover conditional allocation
+  sites and repeated execution. Counts are bounded before multiplication.
+- Region-body locals snapshot the record head. Cleanup drains newer arrays
+  first, then the local, then earlier records. A shared cleanup block handles
+  all exits, including returns above a site reached in a previous iteration.
+  `IRRegionEnd` follows element destruction. Nested regions clean up first.
 - Default region size is 1 MB (hardcoded in IR generation).
 - `alloc` is only valid inside a `region` block.
 
 ### Heap
 
 The standard library provides `std::heap::heap_malloc`, `std::heap::heap_realloc`, `std::heap::heap_free`. These are separate from region memory.
+Heap storage stays raw until a program wraps it. `std::string::string` and
+`std::vector::vec<T>` use resetting `free()` methods from their destructors.
+The vector reallocates raw bytes and its push/get API cannot own destructible
+elements. Use a typed region array for those. A cast from raw storage cannot
+create live owners.
 
 ### Arena allocator
 
-`std::arena::Region` provides a bump allocator backed by `mmap`. Must be explicitly destroyed.
+`std::arena::Region` uses `mmap` or Windows virtual memory. Its destructor calls the resetting `destroy()` method. Raw bump allocations have no element hooks.
 
 `Region::buf(size)` returns a writable string buffer: it bump-allocates
 `size + 1` zeroed bytes and returns them as `str` (i.e. `*char`):
@@ -434,7 +441,7 @@ Syntax: `@name` or `@name(args)` before a declaration.
 | Attribute  | Targets                              | Args | Description                                    |
 |------------|--------------------------------------|------|------------------------------------------------|
 | `@entry`   | function                             | 0    | Program entry point                            |
-| `@init`    | variable                             | 0    | Suppress uninitialized variable check          |
+| `@init` | variable or field | 0 | Initialize a scalar or mark an aggregate initialized |
 | `@guard`   | variable, field                      | 1    | Compile-time condition check on use            |
 | `@public`  | function, variable, field, struct    | 0    | Visible outside the module                     |
 | `@private` | function, variable, field, struct    | 0    | Hidden from other modules                      |
@@ -443,8 +450,10 @@ Syntax: `@name` or `@name(args)` before a declaration.
 | `@syscall` | function (extern only)               | 1    | Lower to a raw syscall N (remapped per target) |
 | `@export`  | function                             | 1    | Fixed symbol name in object file               |
 | `@import`  | function (extern only)               | 1-2  | Import from Windows DLL                        |
+| `@ctor` | struct method | 0 | Run after field initialization |
+| `@dtor` | struct method | 0 | Run before field destruction |
 | `@onbegin` | function (inside `dynamic`)          | 0    | Called in the entry main at its start          |
-| `@onend`   | function (inside `dynamic`)          | 0    | Called in the entry main before the trailing return |
+| `@onend`   | function (inside `dynamic`)          | 0    | Called on all normal exits from the entry function |
 
 ### @guard
 
@@ -458,50 +467,61 @@ work(value);              // checked at compile time
 
 If the condition evaluates to `false`, compilation fails with "guard failed".
 
+### Struct lifetime and ownership
+
+- The parser attaches method attributes to `FuncStmt`. Semantic analysis
+  validates the lifecycle contract even on uninstantiated generic declarations.
+  Each hook needs a separate non-generic, non-extern `void` method body
+  without arguments. Direct hook calls are errors. No failure status or
+  unwinding protocol exists. The compile-time evaluator cannot run hooks.
+- `prepare_lifecycle` resolves concrete inline fields, including nested
+  generics. Generic hooks are instantiated with the object. Ordinary generic
+  method bodies are instantiated on use. `StructSymbol` stores the hook
+  names, defining name and field metadata. `has_lifecycle(type, true)`
+  follows inline fields to classify owners and stops at pointers/references.
+- `emit_struct_ctor` initializes fields in order before the outer hook.
+  A nonempty literal evaluates each positional value once and invokes only
+  the outer hook. A value from another owner transfers its existing state.
+  `emit_struct_dtor` calls the outer hook and then fields in reverse order.
+- In concrete IR generation, `gen_expr_as` consumes fresh values and whole
+  owning locals or parameters in owning contexts. `gen_expr` registers
+  unconsumed struct results and literals for cleanup after the full expression.
+  Assignment evaluates the source, destroys the old destination, then copies
+  flattened slots into its storage. The moved source becomes inaccessible.
+  Borrowed receivers, pointer and reference parameters never register cleanup.
+- The existing `dtor_stack` tracks local slots, region boundaries, array
+  snapshots and shutdown calls. `emit_dtors_to` walks back to lexical,
+  break or continue marks. Return evaluates the result first, transfers
+  into sret when needed, emits cleanup to zero, then restores compile-time
+  ownership for sibling paths. Fallthrough skips already terminated blocks.
+- Ownership checks reject partial moves, moves from globals or borrowed
+  storage, direct use after transfer, and moves out of an enclosing block
+  except on return. A stored direct borrow pins the local. Passing its
+  address directly to a function borrows through that expression. Aliases
+  hidden behind raw pointers or calls are the programmer's responsibility.
+  There is no general escape analysis. Process termination and fatal runtime
+  errors bypass cleanup.
+
 ### dynamic
 
-`dynamic { ... }` — meta-data/syntax-sugar construct (full description in
-docs/lang.md, "## dynamic"): global buffers declared in the body + functions
-marked `@onbegin` (constructor) and `@onend` (destructor).
-
-Semantics:
-- Placement: `analyze_dynamic_stmt` requires module top level: nested
-  dynamics (`dynamic_depth > 0`) and dynamics in namespaces or functions
-  (`namespace_depth > 0` / `current_function_return_type != nullptr`) are
-  compile errors. `namespace_depth` is tracked in `analyze_namespace_stmt`.
-- Mut rule: `analyze_var_decl` reports "Mutable variables are not allowed
-  outside dynamic constructs" for `is_mut` vars with `dynamic_depth == 0`
-  and `current_function_return_type == nullptr`; `dynamic_depth` is
-  incremented around the dynamic body in `analyze_dynamic_stmt`. (Converted
-  the std and test files that used `@init mut` module globals into dynamics:
-  std/format, std/heap, std/io, std/superos/io, std/win/heap, std/win/io,
-  tests/rodata_test, tests/lib_priv_var, tests/opt_edge_cases.)
-- Pass `quant::attrs::lower_dynamics(ctx, mm.ordered_modules())` runs once
-  after semantic analysis of all modules, before IRGen. It collects dynamics
-  from every loaded module (including library/`std` modules, which have no
-  entry point of their own), finds the program entry main (`@entry` attr or a
-  function named `main`, mirroring the backend's `Linker::find_entry`), and
-  inserts `@onbegin` calls at the start of its body in dynamic declaration
-  order, plus `@onend` calls in reverse order before the trailing `return`
-  (or at the end of the body). Injected calls use the hook's fully qualified
-  module path so IRGen can resolve hooks from other modules.
-- `SemanticAnalyzer::analyze_dynamic_stmt` analyzes the body: buffer
-  `VarDecl`s are analyzed as module-level declarations; `FuncStmt`s are
-  analyzed via `analyze_func` and matched against `@onbegin`/`@onend`
-  attributes (stored in `DynamicStmt::on_begin_func`/`on_end_func`). A dynamic
-  without either function is a compile error; duplicate marks are errors.
-  Functions inside dynamic bodies are also registered as module symbols
-  (`collect_declarations`).
-- IRGen support: `DynamicStmt` visitors added to `collect_functions_in_stmts`
-  (registers onbegin/onend functions), `collect_globals_in_stmts` (buffer vars
-  become program globals), `gen_stmt` (no-op; the funcs are generated through
-  `gen_function`), and `is_declaration_stmt`.
-- `AttrEvaluator::visit_stmt` also visits `dynamic` bodies (for `@init`
-  lowering consistency).
-- Attributes `@onbegin`/`@onend` are registered in
-  include/quant/attributes/attributes.h.
+Top-level `dynamic` blocks contain global storage and exactly one defined
+`void` hook of each kind with no parameters. Mutable globals require a
+dynamic block. `attrs::find_entry` prefers `@entry` to `main`. During
+global collection IRGen records lifecycle objects and hook pairs from loaded
+modules in startup order. `gen_startup` initializes each block's objects,
+calls `@onbegin` and stacks `@onend`. All normal entry exits destroy
+locals first and unwind startup in reverse order. Each block's globals
+remain live during its `@onend`. No trailing-return AST rewrite is needed.
 
 ---
+
+### Lifecycle regression tests
+
+Configure with `cmake -B build -DQUANT_ENABLE_TESTS=ON`, build, then run
+`ctest --test-dir build --output-on-failure`. The existing Python runners
+read `// expect: ...` (stdout tokens and a zero exit) and `// error: ...`
+(required diagnostic substring for `_err.qu`) from the first five lines.
+Run `python3 scripts/check_tests_aarch64.py` separately with QEMU.
 
 ## 13. Type Conversions
 
@@ -645,7 +665,10 @@ rounded to `FILE_ALIGN`); the section headers must fit inside it.
 
 ### Struct return (sret)
 
-Functions returning structs pass a hidden pointer as the first argument. The caller allocates stack space and passes it; the callee writes the result there and returns 0.
+The caller provides a hidden buffer pointer before user parameters, after
+the receiver for a method. The callee writes the result there before cleanup
+and returns zero. The caller consumes the result or schedules temporary
+destruction. No second constructor runs at the destination.
 
 ### Multi-target support
 
@@ -707,7 +730,7 @@ user stack top is `0x600000`.
 
 ## 16. Compiler Invariants
 
-1. **Struct fields are always 8 bytes.** This is hardcoded in both semantic analysis (`ir_gen.cpp:102`) and type size computation. A `bool` field takes 8 bytes. A struct with no fields occupies one qword slot so it has a valid address.
+1. **Struct layout is recursive.** Scalar fields take eight bytes. Inline structs occupy their full size.
 
 2. **No implicit narrowing.** The semantic analyzer rejects any assignment where the source type cannot be widened to the target type.
 
@@ -723,7 +746,7 @@ user stack top is `0x600000`.
 
 8. **Forward declarations are supported.** A function can be declared without a body, then defined later with the same signature.
 
-9. **All struct fields occupy 8 bytes (qword)** regardless of their declared type. This is relevant for sizeof calculations and memory layout.
+9. **A destructible value has one owner.** A transfer must also suppress cleanup at the source.
 
 10. **`for` loop `continue` executes the step.** The `for` loop is desugared at parse time into a `WhileStmt` that keeps its step expression in `for_step`; IR generation places the continue label right before the step. Plain `while` loops still jump straight to the condition (tests/for_continue.qu).
 
@@ -733,7 +756,7 @@ user stack top is `0x600000`.
 
 ### DO NOT:
 
-- **Do not treat Quant as Rust.** There is no ownership system, no borrow checker, no lifetime annotations. References (`&T`) are simple pointers without lifetime constraints.
+- **Keep ownership checks local.** References (`&T`) borrow storage. Quant has no general borrow checker or lifetime annotations.
 
 - **Do not treat `&T` like C++ references.** Quant references are nullable-safe pointers. They are auto-dereferenced for field access but can be reassigned. They can be taken from pointers (with nullability checks).
 
@@ -741,7 +764,7 @@ user stack top is `0x600000`.
 
 - **Do not assume implicit narrowing is allowed.** `i8 b = 300;` is an error. Use explicit `as` casts.
 
-- **Do not assume GC or RAII.** Memory is managed manually via regions and heap. There is no automatic cleanup when variables go out of scope.
+- **Raw pointers do not own resources.** Put heap release in an owning struct destructor or use explicit heap functions.
 
 - **Integer literals** support decimal, hex (`0x`), octal (`0o`) and binary (`0b`) forms, `_` digit separators, and explicit suffixes (`i8`..`u64`, with plain `u`/`U` as C-like `u32`). Unsuffixed values above `INT64_MAX` default to `u64`.
 
@@ -923,7 +946,7 @@ i32 main() {
 
 ### 1. Struct field size
 
-docs/lang.md does not mention that all struct fields occupy 8 bytes regardless of their declared type. The implementation (`ir_gen.cpp:102`) always uses `8` for every field. This is a significant ABI/layout detail that the documentation omits.
+Use recursive inline sizes for field offsets, `sizeof`, typed allocation and copies.
 
 ### 2. `for` loop `continue` behavior
 
@@ -947,7 +970,7 @@ docs/lang.md shows `else if` syntax. The parser (`parser.cpp:586`) handles this 
 
 ### 7. Bitcast (`as!`) allows pointer/reference conversions without size check
 
-docs/lang.md says `as!` requires same-size types. The implementation (`semantic.cpp:2940-2945`) skips the size check for pointer and reference types. This is not documented.
+docs/lang.md says `as!` requires same-size types. Pointer and reference casts generally skip the size check. Owning struct values and raw storage casts to pointers to owners are restricted.
 
 ### 8. Number literals
 

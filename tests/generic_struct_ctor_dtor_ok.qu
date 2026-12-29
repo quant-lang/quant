@@ -1,3 +1,4 @@
+// expect: ctor end dtor
 load "std::io";
 using std::io;
 

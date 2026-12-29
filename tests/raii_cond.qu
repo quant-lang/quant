@@ -1,0 +1,14 @@
+// expect: 1 1 2 2 3 3 4 4
+load "std::io";
+struct Test {
+    mut i32 n;
+    @ctor void init() { std::io::println(n as str); }
+    @dtor void stop() { std::io::println(n as str); }
+    bool more() { return n < 3; }
+}
+void main() {
+    mut i32 i = 1;
+    while (Test{i}.more()) { i++; }
+    if (false) { mut Test never; }
+    else if (Test{4}.more()) { mut Test skipped; }
+}

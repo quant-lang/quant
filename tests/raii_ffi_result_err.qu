@@ -1,0 +1,4 @@
+// error: Extern functions cannot return
+struct T { @dtor void stop() {} }
+extern T make();
+void main() {}

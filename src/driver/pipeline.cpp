@@ -221,8 +221,6 @@ bool Pipeline::analyze() {
         return false;
     }
 
-    quant::attrs::lower_dynamics(ctx_, mm_->ordered_modules());
-
     if (cfg_.validate_linker && ctx_.target && ctx_.target->link_spec().needs_pre_link_validation) {
         quant::linker::Linker linker(*mm_, ctx_);
         linker.validate();

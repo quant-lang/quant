@@ -1,0 +1,3 @@
+// error: Cannot treat raw storage
+struct A { i32 id; @dtor void drop() {} }
+void main() { region r { *A p = alloc(8) as! *A; } }

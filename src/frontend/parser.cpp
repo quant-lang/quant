@@ -386,6 +386,10 @@ ast::Stmt Parser::parse_statement() {
         attrs = parse_attributes();
     }
 
+    if (check(TOKEN_LBRACE)) {
+        return make_stmt(ast::BlockStmt{parse_block()});
+    }
+
     if (match(TOKEN_RETURN)) {
         return make_stmt(ast::ReturnStmt{ parse_return() });
     }
@@ -590,8 +594,10 @@ ast::StructDecl Parser::parse_struct_decl() {
         std::vector<ast::Attribute> member_attrs = parse_attributes();
 
         try {
+            const bool is_extern = match(TOKEN_EXTERN);
             switch (declaration_kind()) {
                 case DeclKind::Var: {
+                    if (is_extern) throw error(current.loc, current.text.length(), "Fields cannot be extern");
                     ast::StructField field;
 
                     field.attributes = std::move(member_attrs);
@@ -614,7 +620,7 @@ ast::StructDecl Parser::parse_struct_decl() {
                     break;
                 }
                 case DeclKind::Func: {
-                    ast::FuncStmt fn = parse_func(false, struct_name->c_str(), &ret.type_params);
+                    ast::FuncStmt fn = parse_func(is_extern, struct_name->c_str(), &ret.type_params);
                     fn.attributes = std::move(member_attrs);
                     fn.is_private = is_priv(fn.attributes);
                     ret.fields.push_back(std::move(fn));
@@ -917,7 +923,9 @@ ast::RegionStmt Parser::parse_region(){
     ast::RegionStmt ret;
 
     ret.name = expect(TOKEN_IDENT, "Expected region name").text;
+    ++region_depth;
     ret.body = parse_block();
+    --region_depth;
 
     return ret;
 }
@@ -1275,6 +1283,16 @@ ast::Expr* Parser::parse_postfix(ast::Expr* left) {
 
         if (match(TOKEN_LPAREN)) {
             std::vector<ast::Expr*> args;
+            const auto* name = std::get_if<ast::VarExpr>(&left->kind);
+            if (region_depth && name && name->name == "alloc" && check(TOKEN_IDENT)) {
+                int i = 0;
+                while (peek(i).type == TOKEN_COLON_COLON) i += 2;
+                if (peek(i).type == TOKEN_COMMA || peek(i).type == TOKEN_LT) {
+                    const auto loc = current.loc;
+                    args.push_back(make_expr(ctx, ast::TypeExpr{parse_type(false, current_type_params)}, loc));
+                    expect(TOKEN_COMMA, "Expected count after allocation type");
+                }
+            }
 
             if (!check(TOKEN_RPAREN)) {
                 do {

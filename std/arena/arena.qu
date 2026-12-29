@@ -34,6 +34,8 @@ struct Region {
         return res as! *void;
     }
 
+    @dtor void release() { destroy(); }
+
     // destroy - unmap the backing memory of this region.
     void destroy() {
         _region_munmap(data, capacity);

@@ -1,0 +1,4 @@
+// error: Dynamic hooks require
+struct A { i32 id; @dtor void drop() {} }
+dynamic { @onbegin void a(i32 i) {} @onend void b() {} }
+void main() {}

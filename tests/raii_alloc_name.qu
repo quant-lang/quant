@@ -1,0 +1,7 @@
+// expect: 7
+load "std::io";
+i32 alloc(i32 a, i32 b) { return a + b; }
+void main() {
+    i32 a = 3;
+    std::io::println(alloc(a, 4) as str);
+}

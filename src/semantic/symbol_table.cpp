@@ -1,3 +1,4 @@
+#include "quant/support/symbol_path.h"
 #include "quant/semantic/symbol_table.h"
 #include "utils/logger.h"
 #include "quant/support/compiler_context.h"
@@ -245,6 +246,9 @@ namespace quant::symb_t {
 
     bool SymbolTable::declare(const ast::StructDecl& str) {
         StructSymbol sym;
+        sym.qualified_name = str.name;
+        for (auto* ns = current_namespace; ns && ns->parent; ns = ns->parent)
+            sym.qualified_name = ns->name + "::" + sym.qualified_name;
 
         sym.field_names.reserve(str.fields.size());
         sym.field_types.reserve(str.fields.size());
@@ -261,6 +265,7 @@ namespace quant::symb_t {
                 sym.field_names.push_back(field->name);
                 sym.field_types.push_back(field->type);
                 sym.field_attributes.push_back(field->attributes);
+                sym.field_defaults.push_back(field->default_value);
                 sym.field_has_default.push_back(field->default_value != nullptr || has_init_attr);
             } else if (const auto* fn = std::get_if<ast::FuncStmt>(&value)) {
                 sym.method_names.push_back(fn->name);
@@ -447,6 +452,39 @@ namespace quant::symb_t {
         }
 
         return nullptr;
+    }
+
+    StructSymbol* SymbolTable::struct_info(const ast::Type* type) {
+        if (!type || type->kind != ast::TypeKind::Struct) return nullptr;
+        if (auto* sym = lookup(type->struct_name)) {
+            if (auto* ss = std::get_if<StructSymbol>(&sym->data)) return ss;
+        }
+        const auto path = support::split_path(type->struct_name);
+        for (auto* ns = current_namespace; ns; ns = ns->parent) {
+            auto* target = ns;
+            for (size_t i = 0; i + 1 < path.size(); ++i) {
+                auto it = target->children.find(path[i]);
+                if (it == target->children.end()) {
+                    target = nullptr;
+                    break;
+                }
+                target = it->second;
+            }
+            if (!target) continue;
+            auto it = target->symbols.find(path.back());
+            if (it != target->symbols.end()) return std::get_if<StructSymbol>(&it->second->data);
+        }
+        return nullptr;
+    }
+
+    bool SymbolTable::has_lifecycle(const ast::Type* type, bool destruction_only) {
+        auto* ss = struct_info(type);
+        if (!ss) return false;
+        if (!ss->dtor_method.empty() || (!destruction_only && !ss->ctor_method.empty())) return true;
+        for (auto* field : ss->field_types) {
+            if (has_lifecycle(field, destruction_only)) return true;
+        }
+        return false;
     }
 
     Symbol* SymbolTable::lookup_qualified(const std::vector<std::string>& path) {

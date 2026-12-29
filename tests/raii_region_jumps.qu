@@ -1,0 +1,20 @@
+// expect: 2 1 4 3 6 5
+load "std::io";
+struct T {
+    mut i32 x;
+    @dtor void drop() { std::io::println(x as str); }
+}
+i32 main() {
+    mut i32 i = 0;
+    while (i < 5) {
+        region r {
+            mut *T p = alloc(T, 2);
+            p[0].x = i * 2 + 1;
+            p[1].x = i * 2 + 2;
+            i++;
+            if (i == 1) { continue; }
+            if (i == 3) { break; }
+        }
+    }
+    return 0;
+}

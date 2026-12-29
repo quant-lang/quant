@@ -1,0 +1,17 @@
+// expect: 1 1 2 2 2 3 3 yes 4 4
+load "std::io";
+struct T {
+    mut i32 n;
+    @ctor void start() { std::io::println(n as str); }
+    @dtor void stop() { std::io::println(n as str); }
+    bool check() { return n == 3; }
+}
+
+T make(i32 n) { return {n}; }
+i32 main() {
+    make(1);
+    std::io::println(make(2).n as str);
+    if (make(3).check()) { std::io::println("yes"); }
+    T{4};
+    return 0;
+}

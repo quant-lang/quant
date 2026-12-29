@@ -1,0 +1,14 @@
+// expect: drop 7 drop 9
+load "std::io";
+struct Log { @dtor void stop() { std::io::println("drop"); } }
+
+T sum<T>(T a, T b) {
+    mut Log t;
+    return a + b;
+}
+
+i32 main() {
+    std::io::println(sum<i32>(3, 4) as str);
+    std::io::println(sum<u64>(4, 5) as str);
+    return 0;
+}

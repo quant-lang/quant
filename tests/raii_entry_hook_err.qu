@@ -1,0 +1,3 @@
+// error: cannot be entry points
+struct A { @entry @dtor void stop() {} }
+void main() {}

@@ -1,0 +1,21 @@
+// expect: 3 3 3 3 6 5 4
+load "std::io";
+struct Leaf {
+    mut i32 n = 3;
+    @ctor void start() { std::io::println(n as str); }
+    @dtor void stop() { std::io::println(n as str); }
+}
+struct Wrap<T> { mut T inner; }
+struct Other { i32 id = 6; @dtor void stop() { std::io::println(id as str); } }
+i32 main() {
+    region r {
+        mut *Wrap<Leaf> p = alloc(Wrap<Leaf>, 2);
+        p[0].inner.n = 4;
+        p[1].inner.n = 5;
+        *Other x = alloc(Other, 1);
+        *Leaf alias = alloc(Leaf, 1);
+        *Leaf q = alias;
+        if (q[0].n != 3) { return 1; }
+    }
+    return 0;
+}

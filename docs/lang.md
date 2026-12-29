@@ -459,7 +459,7 @@ i32 main() {
     return p.x + p.y;
 }
 ````
-An empty initializer zero-initializes all fields, including nested structs. Struct field defaults are ignored:
+An empty initializer zeroes fields recursively and ignores field defaults before constructors run.
 
 ```qu
 Point zero = Point{};
@@ -544,6 +544,85 @@ struct Point {
 ```
 
 ---
+
+### Object lifetime and ownership
+
+A struct can define one `@ctor` and one `@dtor`. Each marks a different
+non-generic method with a body, a `void` result and no explicit arguments.
+The implicit receiver is `this`. Only the compiler calls these methods.
+The same contract applies inside a generic struct.
+
+```qu
+load "std::heap";
+
+struct Buffer {
+    mut *void data;
+    @ctor void open() { data = std::heap::heap_malloc(64); }
+    @dtor void close() { std::heap::heap_free(data); }
+}
+
+Buffer create() {
+    mut Buffer b;
+    return b;
+}
+
+void consume(Buffer b) {}
+
+void main() {
+    Buffer a = create();
+    Buffer b = a;
+    consume(b);
+}
+```
+
+The example allocates once and releases once when `consume` exits. Check
+allocation results before accessing memory. A constructor has no failure
+result. If it returns normally, the object is live, even if a field is null.
+
+- A declaration such as `mut T t;` initializes a lifecycle struct from field
+  defaults and zeroes the remaining scalar slots. `T{}` starts with zero
+  slots and ignores defaults. A positional literal supplies every field.
+  Inline fields start in declaration order, then the enclosing constructor
+  runs. An already constructed initializer supplies its value directly.
+- A scalar field occupies eight bytes. A nested struct occupies its full
+  inline size. Pointers and references never cause recursive construction or
+  destruction of their targets.
+- Locals leave scope in reverse order, including on `return`, `break` and
+  `continue`. A loop body has a fresh scope per iteration. A function saves
+  its result first. It destroys locals before by-value parameters. An
+  enclosing destructor runs before its fields, which are destroyed in
+  reverse order even when the enclosing type has no destructor.
+- An unconsumed literal or struct result lives through the full expression.
+  This includes method receivers, conditions, loop steps and discarded calls.
+  A field read or borrowed call does not consume its enclosing object.
+
+A struct with a destructor or a destructible inline field is an **owner**.
+Initialization, by-value arguments, inline field initialization, replacement
+and return transfer ownership. A fresh literal or function result can go
+directly to its destination. Transferring a whole local or by-value parameter
+ends its lifetime. Later reads, writes, borrowing and repeated transfer are
+errors. Assignment evaluates the new value first, destroys the previous
+value, then installs the replacement in the same slot. A transfer can
+relocate the data. Avoid self-pointers that rely on a stable address.
+
+Only whole owners may move. A field, array element, global, assignment
+expression or borrowed object cannot supply an owner by value. Use `&T`
+or `*T` for a borrow. A stored direct borrow of a local blocks moving it.
+A direct borrow for a call lasts through the expression. Moving an outer
+local in a nested scope, condition or loop step is rejected, except on a
+return path. These conservative checks avoid path-dependent ownership.
+Extern functions cannot take or return owners by value. Structs without destructible
+fields or a destructor retain ordinary value copying.
+
+Quant does not track arbitrary pointer aliases or their lifetimes. Keep
+borrowed pointers inside the lifetime of the storage and its current owner.
+Raw heap functions remain manual. A wrapper such as `Buffer` can own a heap
+allocation. `std::string::string`, `std::vector::vec<T>` and `std::arena::Region` release their
+storage automatically. Their `free()` and `destroy()` methods still allow
+early release and reset the wrapper. `str` remains a borrowed byte pointer.
+
+Cleanup covers normal control flow. Explicit process exit, fatal allocation
+failure and traps do not unwind. Lifecycle hooks require runtime execution.
 
 ## Enums
 
@@ -705,8 +784,10 @@ Supported attributes:
 | `@syscall` | function (extern only)               | 1    | Lower function to raw syscall `N` (remapped per target) |
 | `@export`  | function                             | 1    | Use `name` as the function symbol in the object file    |
 | `@import`  | function (extern only)               | 1-2  | Import a function from a Windows DLL                    |
+| `@ctor` | struct method | 0 | Run after field initialization |
+| `@dtor` | struct method | 0 | Run before field destruction |
 | `@onbegin` | function (inside `dynamic`)          | 0    | Called in the entry main at its start (see `dynamic`)   |
-| `@onend`   | function (inside `dynamic`)          | 0    | Called in the entry main before the trailing return (see `dynamic`) |
+| `@onend`   | function (inside `dynamic`)          | 0    | Called on every normal entry exit (see `dynamic`) |
 
 ### `@entry`
 
@@ -929,41 +1010,10 @@ On Linux, use `@syscall` instead.
 @import extern i64 bad();          // error: @import requires a DLL name
 extern i64 also_bad();             // error: @import requires extern
 ``` 
-### `@onbegin`
+### `@onbegin` and `@onend`
 
-Marks a function inside `dynamic { }` to run when the program starts. Its call is inserted at the beginning of the entry function, in declaration order.
-
-```qu
-
-dynamic {
-
-    mut i32 counter = 0;
-
-    @onbegin void init_counter() {
-        counter = 42;
-    }
-}
-```
-
-### `@onend`
-
-Marks a function inside `dynamic { }` to run when the program finishes. Its call is inserted before the entry function's final `return`, or at the end if there is no trailing return. Multiple dynamics run in reverse declaration order.
-
-```qu
-
-dynamic {
-
-    mut i32 counter = 0;
-
-    @onend void done_counter() {
-
-        counter = counter + 1;
-
-    }
-
-}
-
-```
+Each hook must be a defined, non-generic `void` function without parameters.
+The entry function runs the hooks for every loaded module, including libraries.
 
 ## `dynamic`
 
@@ -973,11 +1023,12 @@ A dynamic must be placed at the top level of a module. Dynamics inside other dyn
 
 Each dynamic must contain one `@onbegin` and one `@onend` function. Missing functions or multiple functions are compile errors.
 
-The entry function is the one marked with `@entry`, or named `main` if no `@entry` is present. Dynamic calls are inserted after semantic analysis: `@onbegin` calls are inserted at the start of the entry function, and `@onend` calls are inserted before the entry function's final `return` (or at the end of its body); multiple dynamics run in reverse declaration order. Dynamics are collected from every loaded module, including library/`std` modules - such modules do not need an entry function of their own for their `@onbegin`/`@onend` functions to be called.
-
-Mutable global variables outside `dynamic` constructs are compile errors - the only way to declare mutable globals is via `dynamic`.
-
-Example:
+The entry function is the one marked with `@entry`, or `main` by default.
+Global lifecycle objects start in module and declaration order. Each dynamic
+block initializes its objects before `@onbegin`. When the entry function
+returns or falls through, its locals are destroyed first. Shutdown proceeds
+in reverse startup order, so each `@onend` sees its own objects alive. A
+module without a program entry has no independent startup or shutdown.
 
 ```qu
 load "std::io";
@@ -1005,7 +1056,7 @@ dynamic {
 
 ## Regions & Pointers. Arrays
 
-Quant has region memory system. Pointers can be declared in ```region{}```. If a region dies, all pointers are destroyed.
+A `region` owns the storage returned by `alloc`. All aliases become invalid when the region exits.
 
 ```qu
 region r {
@@ -1013,7 +1064,7 @@ region r {
 }
 ```
 
-Arrays are also supported and can (only) be declared in region:
+Use a typed allocation for an array.
 
 ```qu
 region r {
@@ -1027,8 +1078,27 @@ region r {
 }
 ```
 
-```alloc(T, count);``` — typed allocation, returns `*T` where count is number of elements.
-```alloc(size);``` — untyped allocation, returns `*void` where size is in bytes.
+`alloc(size)` returns raw bytes as `*void`. `alloc(T, count)` returns `*T`.
+Sizes and counts must be integers. For a type with lifecycle methods or
+inline lifecycle fields, each typed element starts in increasing index order.
+A zero count creates no elements. Replacing a live element destroys its old
+value. Casting a raw buffer to a pointer to owners cannot start their lifetimes.
+
+```qu
+region r {
+    *Buffer items = alloc(Buffer, 3);
+    *Buffer alias = items;
+}
+```
+
+The innermost region retains its arrays across nested blocks and iterations.
+It destroys arrays in reverse allocation order and elements in reverse index
+order, interleaved with its direct locals. Shorter-lived locals end at their
+own scope exits. Storage is released last, including on early exits. The
+1 MiB capacity includes alignment and a 32-byte record per nonempty
+allocation of destructible elements. Raw heap buffers and arena `bump`
+allocations do not construct elements. The raw-storage `std::vector` API
+does not support elements requiring destruction.
 
 ---
 
@@ -1061,7 +1131,7 @@ i64 n = read(buf, 256);
 ```
 
 `buf(size)` returns `""` if the region is exhausted. Arena memory is released
-with `r.destroy()`. Use arenas for temporary/long-lived grouped allocations;
+at scope exit or earlier with `r.destroy()`. Use arenas for temporary/long-lived grouped allocations;
 use `std::heap` for repeated allocations. No bounds checks are performed.
 
 Nested regions are also supported:

@@ -73,11 +73,12 @@ def main():
         rel_path = os.path.relpath(file, tests_dir)
         base_name = os.path.splitext(os.path.basename(file))[0]
 
+        diagnostic = next((line[10:].strip() for line in head if line.startswith("// error: ")), "")
         try:
             proc = subprocess.run(
                 [qu, file, *qu_flags],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
             )
         except OSError as exc:
             print(f"FATAL: cannot run compiler: {exc}", file=sys.stderr)
@@ -91,7 +92,11 @@ def main():
                 pass_count += 1
         elif proc.returncode == 1:
             if base_name.endswith("_err"):
-                expected_err += 1
+                if diagnostic and diagnostic.encode() not in proc.stdout:
+                    unexpected_err += 1
+                    unexpected_err_list.append(f"{rel_path}: expected {diagnostic!r}, got {proc.stdout!r}")
+                else:
+                    expected_err += 1
             else:
                 unexpected_err += 1
                 unexpected_err_list.append(rel_path)
@@ -118,7 +123,7 @@ def main():
 
     if unexpected_err_list:
         print("")
-        print("Tests that FAIL but are NOT marked _err (need renaming):")
+        print("Unexpected compilation failures or diagnostics:")
         for f in unexpected_err_list:
             print(f"  - {f}")
 

@@ -1,0 +1,4 @@
+// error: Extern functions cannot take
+struct A { i32 id; @dtor void drop() {} }
+extern void consume(A a);
+void main() {}

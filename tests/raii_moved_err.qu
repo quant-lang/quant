@@ -1,0 +1,3 @@
+// error: Use after ownership transfer
+struct A { i32 id; @dtor void drop() {} }
+i32 main() { A a = {1}; A b = a; return a.id; }

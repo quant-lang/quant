@@ -1,0 +1,29 @@
+// expect: 1 2 parent end close 2 1 4 5 5 4
+load "std::io";
+struct Leaf {
+    mut i32 n = 1;
+    @ctor void start() { std::io::println(n as str); }
+    @dtor void stop() { std::io::println(n as str); }
+}
+
+struct Pair {
+    Leaf first;
+    i64 padding;
+    Leaf last;
+    @ctor void start() { std::io::println("parent"); }
+    @dtor void stop() { std::io::println("close"); }
+}
+
+struct Plain {
+    Leaf first;
+    Leaf last;
+}
+
+i32 main() {
+    if (true) {
+        Pair p = {{1}, 99, {2}};
+        std::io::println("end");
+    }
+    Plain p = {{4}, {5}};
+    return 0;
+}

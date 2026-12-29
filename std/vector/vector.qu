@@ -16,7 +16,7 @@
 //   }
 //
 // Notes:
-//   - free must be called to release memory.
+//   - free releases the backing storage early.
 //   - get bounds are not checked.
 //   - try_get is bounds-checked and returns option<T>.
 
@@ -67,6 +67,8 @@ struct vec<T> {
         size = 0;
     }
 
+    @dtor void release() { free(); }
+
     // free - release the backing allocation. free() on an empty vector
     // is a no-op.
     void free() {
@@ -74,6 +76,7 @@ struct vec<T> {
             std::heap::heap_free(data as! *void);
             data = 0 as! *T;
             capacity = 0;
+            size = 0;
         }
     }
 };

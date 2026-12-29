@@ -1,0 +1,4 @@
+// error: object lifetimes require runtime execution
+struct A { i32 id; @dtor void drop() {} }
+i32 run() { mut A a; return 3; }
+void main() { i32 n = #run(); }

@@ -167,7 +167,7 @@ bool types_equal(const Type* a, const Type* b) {
         register_struct(mangled, concrete_fields, concrete_field_attrs);
         mangled_to_base[mangled] = name;
 
-        return get_struct(mangled);
+        return get_deferred_generic(name, args);
     }
 
     const Type* TypeContext::get_deferred_generic(const std::string& name, const std::vector<const Type*>& args) const {
