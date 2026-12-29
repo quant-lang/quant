@@ -1177,8 +1177,6 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
             }
 
             const auto saved_dtors = dtor_stack;
-            const size_t saved_mark = dtor_scope_marks.back();
-            dtor_scope_marks.back() = 0;
             if (current_func->sret && node.value) {
                 uint32_t sret_local = 0;
                 bool found = false;
@@ -1211,7 +1209,6 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
             }
 
             dtor_stack = saved_dtors;
-            dtor_scope_marks.back() = saved_mark;
             current_terminated = true;
         },
 
@@ -1661,10 +1658,8 @@ void IRGenerator::finish_temporaries(size_t mark) {
 
 Reg IRGenerator::gen_condition(const ast::Expr& expr) {
     const size_t mark = dtor_stack.size();
-    dtor_scope_marks.push_back(mark);
     const Reg value = gen_expr(expr);
     finish_temporaries(mark);
-    dtor_scope_marks.pop_back();
     return value;
 }
 
@@ -1687,21 +1682,6 @@ IRGenerator::DtorEntry* IRGenerator::owner(const ast::Expr& expr) {
         break;
     }
     return nullptr;
-}
-
-void IRGenerator::transfer(const ast::Expr& expr) {
-    if (std::holds_alternative<ast::StructInitExpr>(expr.kind) ||
-        std::holds_alternative<ast::CallExpr>(expr.kind)) return;
-    auto* e = owner(expr);
-    if (!e) {
-        ctx.errors.add(expr.loc, "Ownership transfer requires a whole local or a fresh value");
-    } else if (e->borrow != Borrow::None) {
-        ctx.errors.add(expr.loc, "Cannot transfer a borrowed owner");
-    } else if (dtor_scope_marks.size() > 1 && e < dtor_stack.data() + dtor_scope_marks.back()) {
-        ctx.errors.add(expr.loc, "Cannot transfer an outer owner on a conditional or repeated path");
-    } else {
-        e->moved = true;
-    }
 }
 
 void IRGenerator::check_region(Reg valid, Local region) {
@@ -2364,6 +2344,15 @@ Reg IRGenerator::gen_raw_expr(const ast::Expr& expr) {
         },
 
         [&](const ast::UnaryExpr& node) -> uint32_t {
+            if (node.op == ast::UnaryOp::Move) {
+                const Reg ptr = gen_expr(*node.operand);
+                auto* source = owner(*node.operand);
+                if (!source) ctx.errors.add(expr.loc, "Missing owner for move");
+                else if (source->borrow != Borrow::None) ctx.errors.add(expr.loc, "Cannot transfer a borrowed owner");
+                else source->moved = true;
+                return ptr;
+            }
+
             // Address-of: &expr
             if (node.op == ast::UnaryOp::AddrOf) {
                 // Handle &var (local variable)
@@ -3005,8 +2994,10 @@ Reg IRGenerator::gen_raw_expr(const ast::Expr& expr) {
 }
 
 Reg IRGenerator::gen_expr_as(const ast::Expr& expr, const ast::Type* target, bool argument) {
-    if (const auto* u = std::get_if<ast::UnaryExpr>(&expr.kind); u && u->op == ast::UnaryOp::AddrOf) {
-        auto* e = owner(*u->operand);
+    const auto* u = std::get_if<ast::UnaryExpr>(&expr.kind);
+    const bool address = u && u->op == ast::UnaryOp::AddrOf;
+    if (address || (target && target->kind == TypeKind::Reference)) {
+        auto* e = owner(address ? *u->operand : expr);
         if (e && e->borrow != Borrow::Stored)
             e->borrow = argument ? Borrow::Expression : Borrow::Stored;
     }
@@ -3023,7 +3014,6 @@ Reg IRGenerator::gen_expr_as(const ast::Expr& expr, const ast::Type* target, boo
     const bool owning = ctx.symbols.has_lifecycle(target, true);
     const Reg v = owning ? gen_raw_expr(expr) : gen_expr(expr);
     struct_init_expected = saved_expected;
-    if (owning) transfer(expr);
     if (!target) return v;
 
     const ast::Type* src = expr_static_type(expr);

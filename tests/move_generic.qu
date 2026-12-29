@@ -1,0 +1,21 @@
+// expect: 11 11 12 12
+load "std::io";
+struct Ticket {
+    i32 n;
+    @dtor void drop() { std::io::println(n as str); }
+}
+struct Shop {
+    Ticket accept(Ticket t) { return move(t); }
+}
+T relay<T>(T value) { return move(value); }
+void main() {
+    mut Shop shop;
+    {
+        Ticket x = {11};
+        Ticket y = relay(move(x));
+        std::io::println(y.n as str);
+    }
+    Ticket x = {12};
+    Ticket y = shop.accept(move(x));
+    std::io::println(y.n as str);
+}

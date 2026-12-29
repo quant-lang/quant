@@ -1,0 +1,4 @@
+// error: Move assignment requires a whole variable
+struct A { mut i32 n; @dtor void drop() {} }
+struct Box { mut A part; }
+void main() { mut Box box = {{1}}; A a = {2}; box.part = move(a); }

@@ -1275,6 +1275,8 @@ ast::Expr* Parser::parse_postfix(ast::Expr* left) {
                         } while (match(TOKEN_COMMA));
                     }
                     expect(TOKEN_RPAREN, "Expected ')'");
+                    if (const auto* name = std::get_if<ast::VarExpr>(&left->kind); name && name->name == "move")
+                        throw error(left->loc, 4, "move does not take type arguments");
                     left = make_expr(ctx, ast::CallExpr{ left, args, type_args }, left->loc);
                     continue;
                 }
@@ -1302,7 +1304,12 @@ ast::Expr* Parser::parse_postfix(ast::Expr* left) {
 
             expect(TOKEN_RPAREN, "Expected ')'");
 
-            left = make_expr(ctx, ast::CallExpr{ left, args }, left ? left->loc : SourceLocation{});
+            if (name && name->name == "move") {
+                if (args.size() != 1) throw error(left->loc, 4, "move requires exactly one argument");
+                left = make_expr(ctx, ast::UnaryExpr{args.front(), ast::UnaryOp::Move}, left->loc);
+            } else {
+                left = make_expr(ctx, ast::CallExpr{ left, args }, left ? left->loc : SourceLocation{});
+            }
             continue;
         }
 

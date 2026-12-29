@@ -1,4 +1,4 @@
 // error: Use after ownership transfer
 struct A { i32 id; @dtor void drop() {} }
 void take(A a, A b) {}
-void main() { A a = {1}; take(a, a); }
+void main() { A a = {1}; take(move(a), move(a)); }

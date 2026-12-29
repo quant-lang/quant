@@ -130,24 +130,24 @@ struct string {
         // @init does not zero memory, so every field is set before reserve.
         mut string part = string_empty();
         if (!part.reserve(count))
-            return part;
+            return move(part);
         for (mut u64 i = 0; i < count; i++)
             part.data[i] = data[start + i];
         part.len = count;
         part.data[count] = 0;
-        return part;
+        return move(part);
     }
 
     // concat - a new string holding the contents followed by `other`.
     string concat(str other) {
         mut string res = string_empty();
         if (!res.reserve(len + str_len(other)))
-            return res;
+            return move(res);
         for (mut u64 i = 0; i < len; i++)
             res.data[i] = data[i];
         res.len = len;
         res.add(other);
-        return res;
+        return move(res);
     }
 
     @dtor void release() { free(); }
@@ -193,7 +193,7 @@ string string_empty() {
     s.data = 0 as! *char;
     s.len = 0;
     s.cap = 0;
-    return s;
+    return move(s);
 }
 
 // makestr_len - copy `src` (only n first bytes) into a fresh heap allocation.
@@ -201,12 +201,12 @@ string string_empty() {
 string makestr_len(str src, u64 n) {
     mut string s = string_empty();
     if (!s.reserve(n))
-        return s;
+        return move(s);
     for (mut u64 i = 0; i < n; i++)
         s.data[i] = src[i];
     s.len = n;
     s.data[n] = 0;
-    return s;
+    return move(s);
 }
 
 // makestr - copy `src` into a fresh heap allocation.

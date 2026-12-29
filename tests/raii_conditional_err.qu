@@ -1,3 +1,3 @@
 // error: Cannot transfer an outer owner
 struct A { i32 id; @dtor void drop() {} }
-void main() { A a = {1}; if (true) { A b = a; } }
+void main() { A a = {1}; if (true) { A b = move(a); } }

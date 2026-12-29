@@ -1,0 +1,21 @@
+// expect: old Quant Quant!
+load "std::io";
+load "std::string";
+using std::string;
+
+string make() {
+    string s = makestr("Quant");
+    return move(s);
+}
+void consume(mut string s) {
+    s.add("!");
+    std::io::println(s.cstr());
+}
+void main() {
+    mut string dst = makestr("old");
+    string src = make();
+    std::io::println(dst.cstr());
+    dst = move(src);
+    std::io::println(dst.cstr());
+    consume(move(dst));
+}

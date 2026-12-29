@@ -1,0 +1,4 @@
+// error: Cannot copy a move-only value
+struct A { i32 id; @dtor void drop() {} }
+A bad(*A p) { return p[0]; }
+void main() {}

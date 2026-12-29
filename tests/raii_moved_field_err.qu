@@ -1,3 +1,3 @@
 // error: Use after ownership transfer
 struct T { mut i32 n; @dtor void close() {} }
-void main() { mut T a; T b = a; a.n = 2; }
+void main() { mut T a; T b = move(a); a.n = 2; }

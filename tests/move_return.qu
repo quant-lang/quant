@@ -1,0 +1,25 @@
+// expect: 4 9 4 4 5 9 5 5
+load "std::io";
+
+struct Item {
+    i32 id;
+    @ctor void start() { std::io::println(id as str); }
+    @dtor void drop() { std::io::println(id as str); }
+}
+
+struct Guard {
+    @dtor void done() { std::io::println("9"); }
+}
+
+Item create(i32 id) {
+    Item local = {id};
+    mut Guard guard;
+    if (id == 4) { return move(local); }
+    return move(local);
+}
+void consume(Item value) { std::io::println(value.id as str); }
+void main() {
+    Item a = create(4);
+    consume(move(a));
+    consume(create(5));
+}

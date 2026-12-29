@@ -8,11 +8,11 @@ using std::vector;
 
 i32 main() {
     string s = makestr("ok");
-    string t = s;
+    string t = move(s);
     std::io::println(t.cstr());
     mut vec<i32> v;
     v.push(11);
-    mut vec<i32> w = v;
+    mut vec<i32> w = move(v);
     std::io::println(w.get(0) as str);
     w.free();
     w.push(19);

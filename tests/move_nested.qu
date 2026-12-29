@@ -1,0 +1,23 @@
+// expect: 1 2 pair 2 done pair-end 2 1
+load "std::io";
+
+struct Leaf {
+    i32 id;
+    @ctor void init() { std::io::println(id as str); }
+    @dtor void drop() { std::io::println(id as str); }
+}
+struct Pair {
+    Leaf first;
+    Leaf second;
+    @ctor void init() { std::io::println("pair"); }
+    @dtor void drop() { std::io::println("pair-end"); }
+}
+struct Wrap { Pair pair; }
+
+void main() {
+    Leaf first = {1};
+    Wrap a = {{move(first), {2}}};
+    Wrap b = move(a);
+    std::io::println(b.pair.second.id as str);
+    std::io::println("done");
+}

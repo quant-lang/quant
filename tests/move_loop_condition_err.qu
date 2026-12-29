@@ -1,0 +1,4 @@
+// error: Cannot transfer an outer owner
+struct A { mut i32 n; @dtor void drop() {} }
+bool test(A x) { return true; }
+void main() { A a = {1}; while (test(move(a))) { break; } }

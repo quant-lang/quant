@@ -563,15 +563,16 @@ struct Buffer {
 
 Buffer create() {
     mut Buffer b;
-    return b;
+    return move(b);
 }
 
 void consume(Buffer b) {}
 
 void main() {
     Buffer a = create();
-    Buffer b = a;
-    consume(b);
+    Buffer b = move(a);
+    Buffer c = move(b);
+    consume(move(c));
 }
 ```
 
@@ -596,23 +597,45 @@ result. If it returns normally, the object is live, even if a field is null.
   This includes method receivers, conditions, loop steps and discarded calls.
   A field read or borrowed call does not consume its enclosing object.
 
-A struct with a destructor or a destructible inline field is an **owner**.
-Initialization, by-value arguments, inline field initialization, replacement
-and return transfer ownership. A fresh literal or function result can go
-directly to its destination. Transferring a whole local or by-value parameter
-ends its lifetime. Later reads, writes, borrowing and repeated transfer are
-errors. Assignment evaluates the new value first, destroys the previous
-value, then installs the replacement in the same slot. A transfer can
-relocate the data. Avoid self-pointers that rely on a stable address.
+### Explicit moves
 
-Only whole owners may move. A field, array element, global, assignment
-expression or borrowed object cannot supply an owner by value. Use `&T`
-or `*T` for a borrow. A stored direct borrow of a local blocks moving it.
-A direct borrow for a call lasts through the expression. Moving an outer
-local in a nested scope, condition or loop step is rejected, except on a
-return path. These conservative checks avoid path-dependent ownership.
-Extern functions cannot take or return owners by value. Structs without destructible
-fields or a destructor retain ordinary value copying.
+A struct is **move-only** if it defines an `@dtor` or contains a move-only
+inline field. Each live value has a single owner. Structs without either
+property remain copyable, even if they define a constructor. Raw pointers
+remain copyable and never acquire ownership of their targets.
+
+Use the built-in operation `move(name)` to transfer a whole named local or
+by-value parameter. It transfers all inline fields together, without calling
+any constructor again. Cleanup skips the source. Reading it, borrowing it,
+moving it again or assigning to it is an error. Each new owner can transfer
+the value again, as the chain in the example shows.
+
+| Operation | Effect |
+|---|---|
+| `T a = make();` | Initialize from a fresh result. Literals also work directly. |
+| `T b = move(a);` | Transfer ownership from `a` to `b`. |
+| `consume(move(a));` | Transfer ownership to a by-value parameter. |
+| `return move(a);` | Transfer ownership to the caller. |
+| `dst = move(src);` | Destroy the old value of a mutable destination once, then install the source. |
+| `inspect(&a);` | Borrow through a reference or pointer. The caller retains ownership. |
+
+The examples in the table are independent. A plain copy such as `T b = a;`
+is an error for a move-only type. Self-move is also an error. A whole local
+can initialize a new inline field using `move(name)`. Moving out of a field,
+array element, global or borrowed object is unsupported. Move assignment
+requires a whole variable as its destination. A move requires an owning
+context. Discarding a move or passing it to a borrowing parameter is invalid.
+
+An unconditional nested block can consume an outer variable. A branch,
+switch or loop cannot conditionally consume an outer variable, including in
+a condition or loop step. A return expression can transfer it because that
+path exits the function. Variables created in a branch or iteration can
+move within it. These rules avoid runtime flags at control-flow merges.
+
+A stored direct borrow of a local blocks moving it. A direct borrow for a
+call lasts through the expression. Moving may relocate data, so avoid
+self-pointers that rely on a stable address. Extern functions cannot take
+or return owners by value. There are no user-defined move hooks.
 
 Quant does not track arbitrary pointer aliases or their lifetimes. Keep
 borrowed pointers inside the lifetime of the storage and its current owner.

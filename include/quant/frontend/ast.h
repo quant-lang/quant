@@ -100,7 +100,7 @@ namespace quant::ast {
         Expr* rhs;
         BinaryOp op;
     };
-    enum class UnaryOp { Neg, Not, AddrOf };
+    enum class UnaryOp { Neg, Not, AddrOf, Move };
 
     struct UnaryExpr{
         Expr* operand;
@@ -194,6 +194,11 @@ namespace quant::ast {
         const Type* resolved_type = nullptr;
         bool is_comptime = false;
     };
+
+    inline const Expr* move_source(const Expr* expr) {
+        const auto* unary = expr ? std::get_if<UnaryExpr>(&expr->kind) : nullptr;
+        return unary && unary->op == UnaryOp::Move ? unary->operand : nullptr;
+    }
 
     // Statements
 

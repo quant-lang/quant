@@ -437,12 +437,24 @@ bool may_be_null(quant::CompilerContext& ctx, const ast::Expr* expr) {
     return false;
 }
 
-enum class AssignCheck { Ok, LiteralOutOfRange, NullPtrToReference, Mismatch };
+enum class AssignCheck { Ok, LiteralOutOfRange, Reported, Mismatch };
 
 AssignCheck check_assignable_value(quant::CompilerContext& ctx, const ast::Type* target, ast::Expr* value) {
     if (!target || !value) return AssignCheck::Mismatch;
     if (value->resolved_type && try_adapt_literal(target, value)) return AssignCheck::Ok;
     if (is_assignable(target, value->resolved_type)) {
+        const bool moving = ast::move_source(value) != nullptr;
+        if (moving && target->kind != TypeKind::Struct) {
+            ctx.errors.add(value->loc, "move requires an owning destination");
+            return AssignCheck::Reported;
+        }
+        const bool fresh = value->resolved_type->kind == TypeKind::Struct &&
+            (std::holds_alternative<ast::StructInitExpr>(value->kind) ||
+             std::holds_alternative<ast::CallExpr>(value->kind));
+        if (!moving && !fresh && ctx.symbols.has_lifecycle(target, true)) {
+            ctx.errors.add(value->loc, "Cannot copy a move-only value. Use move(name) to transfer ownership");
+            return AssignCheck::Reported;
+        }
         // Safe references: the *T -> &T interop conversion is type-legal, but
         // a pointer that can be null cannot be turned into a reference.
         if (target->kind == TypeKind::Reference
@@ -450,7 +462,7 @@ AssignCheck check_assignable_value(quant::CompilerContext& ctx, const ast::Type*
             && value->resolved_type->kind == TypeKind::Pointer
             && may_be_null(ctx, value)) {
             ctx.errors.add(value->loc, "Cannot convert a pointer that may be null to a reference");
-            return AssignCheck::NullPtrToReference;
+            return AssignCheck::Reported;
         }
         return AssignCheck::Ok;
     }
@@ -1271,6 +1283,10 @@ void SemanticAnalyzer::collect_declarations(const std::vector<ast::Stmt*>& stmts
 
         std::visit(overloaded{
             [&](const ast::FuncStmt& fn) {
+                if (fn.name == "move" && namespace_path.empty()) {
+                    ctx.errors.add(stmt->loc, "move is a built-in operation");
+                    return;
+                }
                 auto& f = const_cast<ast::FuncStmt&>(fn);
                 f.return_type = canonicalize_struct_type(f.return_type);
                 for (auto& arg : f.args) {
@@ -1495,6 +1511,13 @@ void SemanticAnalyzer::analyze_stmt(ast::Stmt* stmt) {
 
     ErrorLocationScope location_scope(ctx.errors, stmt->loc);
 
+    // An outer owner must stay live on every path that reaches the next statement.
+    const size_t saved_scope = move_scope;
+    if (std::holds_alternative<ast::IfStmt>(stmt->kind) ||
+        std::holds_alternative<ast::WhileStmt>(stmt->kind) ||
+        std::holds_alternative<ast::SwitchStmt>(stmt->kind))
+        move_scope = ctx.symbols.scope_depth() + 1;
+
     std::visit(overloaded{
         [&](ast::VarDecl& n) { analyze_var_decl(n, stmt->loc); },
         [&](ast::StructDecl& n) { analyze_struct_decl(n, stmt->loc); },
@@ -1519,6 +1542,7 @@ void SemanticAnalyzer::analyze_stmt(ast::Stmt* stmt) {
             return;
         }
     }, stmt->kind);
+    move_scope = saved_scope;
 }
 
 std::optional<int64_t> SemanticAnalyzer::try_eval_const(const ast::Expr* expr) {
@@ -1673,14 +1697,14 @@ void SemanticAnalyzer::analyze_var_decl(ast::VarDecl& var, const SourceLocation&
         // Give implicit `{...}` initializers the declared type. Refresh it
         // each analysis because generic bodies are shared.
         apply_struct_init_expected(var.value, resolved_type);
-        const ast::Type* value_type = analyze_expr(var.value);
+        const ast::Type* value_type = analyze_expr(var.value, true);
         if (!value_type) {
             initializer_ok = false;
         } else {
             AssignCheck chk = check_assignable_value(ctx, resolved_type, var.value);
             if (chk != AssignCheck::Ok) {
                 initializer_ok = false;
-                if (chk != AssignCheck::NullPtrToReference) {
+                if (chk != AssignCheck::Reported) {
                     const std::string context = "variable initialization of '" + var.name + "'";
                     if (chk == AssignCheck::LiteralOutOfRange)
                         ctx.errors.add(var.value->loc, literal_range_error(context, ctx, resolved_type, value_type));
@@ -1843,7 +1867,7 @@ void SemanticAnalyzer::analyze_struct_decl(ast::StructDecl& str, const SourceLoc
             }
 
             AssignCheck chk = check_assignable_value(ctx, field.type, field.default_value);
-            if (chk == AssignCheck::NullPtrToReference) return; // already reported
+            if (chk == AssignCheck::Reported) return;
             if (chk == AssignCheck::LiteralOutOfRange) {
                 ctx.errors.add(field.default_value->loc,
                     literal_range_error("field default value for '" + field.name + "'", ctx, field.type, dt));
@@ -1885,9 +1909,13 @@ void SemanticAnalyzer::analyze_expr_stmt(const ast::ExprStmt& expr) {
 
 void SemanticAnalyzer::analyze_return(const ast::ReturnStmt& ret, const SourceLocation& loc) {
     apply_struct_init_expected(ret.value, current_function_return_type);
+    // Returning consumes owners on this path only.
+    const auto mark = moved.size();
+    move_scope = function_scope;
     const ast::Type* value_type = ret.value
-        ? analyze_expr(ret.value)
+        ? analyze_expr(ret.value, true)
         : ctx.types.get_builtin(TypeKind::Void);
+    moved.resize(mark);
 
     if (!current_function_return_type) {
         ctx.errors.add(ret.value ? ret.value->loc : loc, "Return outside function");
@@ -1902,7 +1930,7 @@ void SemanticAnalyzer::analyze_return(const ast::ReturnStmt& ret, const SourceLo
 
     if (ret.value) {
         AssignCheck chk = check_assignable_value(ctx, current_function_return_type, ret.value);
-        if (chk == AssignCheck::NullPtrToReference) return; // already reported
+        if (chk == AssignCheck::Reported) return;
         if (chk == AssignCheck::LiteralOutOfRange)
             ctx.errors.add(ret.value->loc, literal_range_error("return type", ctx, current_function_return_type, value_type));
         else if (chk != AssignCheck::Ok)
@@ -2088,7 +2116,15 @@ void SemanticAnalyzer::analyze_func(const ast::FuncStmt& func, const SourceLocat
         }
     }
 
+    const auto saved_function_scope = function_scope;
+    const auto saved_move_scope = move_scope;
+    const auto mark = moved.size();
+    function_scope = ctx.symbols.scope_depth();
+    move_scope = function_scope;
     analyze_block(func.body);
+    moved.resize(mark);
+    function_scope = saved_function_scope;
+    move_scope = saved_move_scope;
 
     if (func.return_type->kind != TypeKind::Void && !block_terminates(func.body)) {
         SourceLocation missing_return_loc = loc;
@@ -2380,8 +2416,12 @@ void SemanticAnalyzer::analyze_attribute(const ast::Attribute& attr, const attrs
 	}
 }
 
-const ast::Type* SemanticAnalyzer::analyze_expr(ast::Expr* expr) {
+const ast::Type* SemanticAnalyzer::analyze_expr(ast::Expr* expr, bool allow_move) {
     if (!expr) return nullptr;
+    if (!allow_move && ast::move_source(expr)) {
+        ctx.errors.add(expr->loc, "move requires an owning destination");
+        return nullptr;
+    }
 
     ErrorLocationScope location_scope(ctx.errors, expr->loc);
 
@@ -2481,6 +2521,12 @@ const ast::Type* SemanticAnalyzer::analyze_expr(ast::Expr* expr) {
     return ty;
 }
 
+bool SemanticAnalyzer::check_live(const symb_t::Symbol& symbol, const SourceLocation& loc) {
+    if (std::find(moved.begin(), moved.end(), &symbol) == moved.end()) return true;
+    ctx.errors.add(loc, "Use after ownership transfer: " + symbol.name);
+    return false;
+}
+
 const ast::Type* SemanticAnalyzer::analyze_var(const ast::VarExpr& var, const ast::Expr* expr) {
     auto* sym = ctx.symbols.lookup(var.name);
 
@@ -2506,6 +2552,7 @@ const ast::Type* SemanticAnalyzer::analyze_var(const ast::VarExpr& var, const as
         return nullptr;
     }
 
+    if (!check_live(*sym, expr->loc)) return nullptr;
     if (!symbol_is_initialized(*sym)) {
         ctx.errors.add(expr->loc, "Use of uninitialized variable: " + var.name);
         return nullptr;
@@ -2735,14 +2782,14 @@ const ast::Type* SemanticAnalyzer::analyze_method_call(const ast::CallExpr& call
         }
         for (size_t i = 0; i < call.args.size(); ++i) {
             apply_struct_init_expected(call.args[i], ov->arg_types[i]);
-            arg_types[i] = call.args[i] ? analyze_expr(call.args[i]) : nullptr;
+            arg_types[i] = call.args[i] ? analyze_expr(call.args[i], true) : nullptr;
             if (!arg_types[i]) return nullptr;
         }
     } else {
         for (size_t i = 0; i < call.args.size(); ++i) {
             deferred[i] = inference_is_deferred(call.args[i]);
             if (deferred[i]) continue;
-            arg_types[i] = call.args[i] ? analyze_expr(call.args[i]) : nullptr;
+            arg_types[i] = call.args[i] ? analyze_expr(call.args[i], true) : nullptr;
             if (!arg_types[i]) return nullptr;
         }
 
@@ -2752,7 +2799,7 @@ const ast::Type* SemanticAnalyzer::analyze_method_call(const ast::CallExpr& call
         for (size_t i = 0; i < call.args.size(); ++i) {
             if (!deferred[i]) continue;
             apply_struct_init_expected(call.args[i], ov->arg_types[i]);
-            arg_types[i] = call.args[i] ? analyze_expr(call.args[i]) : nullptr;
+            arg_types[i] = call.args[i] ? analyze_expr(call.args[i], true) : nullptr;
             if (!arg_types[i]) return nullptr;
         }
     }
@@ -2779,7 +2826,7 @@ const ast::Type* SemanticAnalyzer::analyze_method_call(const ast::CallExpr& call
         AssignCheck chk = check_assignable_value(ctx, ov->arg_types[i], arg);
         const std::string context = "argument " + std::to_string(i + 1) +
                                     " in method call to '" + qualified + "'";
-        if (chk == AssignCheck::NullPtrToReference) return nullptr; // already reported
+        if (chk == AssignCheck::Reported) return nullptr;
         const SourceLocation arg_loc = arg ? arg->loc : loc;
         if (chk == AssignCheck::LiteralOutOfRange)
             ctx.errors.add(arg_loc, literal_range_error(context, ctx, ov->arg_types[i], arg_types[i]));
@@ -2827,6 +2874,7 @@ const ast::Type* SemanticAnalyzer::resolve_lvalue(ast::Expr* expr, const SourceL
         check_visibility(*sym, module_namespace.empty() ? "::" : support::join_namespace(module_namespace),
                          loc);
 
+        if (!check_live(*sym, loc)) return nullptr;
         if (!symbol_is_mutable(*sym)) {
             ctx.errors.add(loc, "Cannot assign to immutable variable: " + var->name);
             return nullptr;
@@ -2894,12 +2942,24 @@ const ast::Type* SemanticAnalyzer::analyze_assign(const ast::AssignExpr& asg,
     const ast::Type* target_type = resolve_lvalue(asg.target, asg.target->loc);
     if (!target_type) return nullptr;
 
+    if (const auto* source = ast::move_source(asg.value)) {
+        const auto* dst = std::get_if<ast::VarExpr>(&asg.target->kind);
+        const auto* src = std::get_if<ast::VarExpr>(&source->kind);
+        if (!dst || !ctx.symbols.lookup(dst->name)) {
+            ctx.errors.add(loc, "Move assignment requires a whole variable as destination");
+            return nullptr;
+        }
+        if (src && src->name == dst->name) {
+            ctx.errors.add(loc, "Cannot move a variable into itself: " + dst->name);
+            return nullptr;
+        }
+    }
     apply_struct_init_expected(asg.value, target_type);
-    const ast::Type* value_type = analyze_expr(asg.value);
+    const ast::Type* value_type = analyze_expr(asg.value, true);
     if (!value_type) return nullptr;
 
     AssignCheck chk = check_assignable_value(ctx, target_type, asg.value);
-    if (chk == AssignCheck::NullPtrToReference) return nullptr; // already reported
+    if (chk == AssignCheck::Reported) return nullptr;
     if (chk != AssignCheck::Ok) {
         if (chk == AssignCheck::LiteralOutOfRange)
             ctx.errors.add(asg.value->loc,
@@ -3140,6 +3200,30 @@ const ast::Type* SemanticAnalyzer::analyze_unary(const ast::UnaryExpr& u,
     const ast::Type* operand = analyze_expr(u.operand);
     if (!operand) return nullptr;
 
+    if (u.op == ast::UnaryOp::Move) {
+        const auto* var = std::get_if<ast::VarExpr>(&u.operand->kind);
+        auto* sym = var ? ctx.symbols.lookup(var->name) : nullptr;
+        if (!sym || !function_scope || sym->scope_depth < function_scope ||
+            (sym->scope_depth == function_scope && !std::holds_alternative<symb_t::FuncArgSymbol>(sym->data))) {
+            ctx.errors.add(loc, "move requires a whole local or a by-value parameter");
+            return nullptr;
+        }
+        if (operand->kind == TypeKind::Reference || operand->kind == TypeKind::Pointer) {
+            ctx.errors.add(loc, "Cannot move a borrowed reference or pointer");
+            return nullptr;
+        }
+        if (!ctx.symbols.has_lifecycle(operand, true)) {
+            ctx.errors.add(loc, "move requires a move-only struct");
+            return nullptr;
+        }
+        if (sym->scope_depth < move_scope) {
+            ctx.errors.add(loc, "Cannot transfer an outer owner on a conditional or repeated path");
+            return nullptr;
+        }
+        moved.push_back(sym);
+        return operand;
+    }
+
     if (u.op == ast::UnaryOp::AddrOf) {
         if (operand->kind == TypeKind::Bool ||
             operand->kind == TypeKind::NullPtr ||
@@ -3334,7 +3418,7 @@ const ast::Type* SemanticAnalyzer::analyze_call(const ast::CallExpr& call,
                 // Only helps when the parameter type is a concrete struct;
                 // generic params still have no inferred type here.
                 apply_struct_init_expected(call.args[i], generic_def->args[i].type);
-                const Type* arg_type = analyze_expr(call.args[i]);
+                const Type* arg_type = analyze_expr(call.args[i], true);
                 if (!arg_type) return nullptr;
                 inferred_arg_types.push_back(arg_type);
                 if (!infer_generic_params(generic_def->args[i].type, arg_type, generic_def->params, inferred)) {
@@ -3515,7 +3599,9 @@ const ast::Type* SemanticAnalyzer::analyze_call(const ast::CallExpr& call,
         for (size_t i = 0; i < call.args.size(); ++i) {
             ast::Expr* arg = call.args[i];
             apply_struct_init_expected(arg, concrete_fn->arg_types[i]);
-            const ast::Type* arg_type = arg ? analyze_expr(arg) : nullptr;
+            // Inference already evaluated each argument, including any move.
+            const ast::Type* arg_type = inferred_arg_types.empty()
+                ? analyze_expr(arg, true) : inferred_arg_types[i];
             if (!arg_type) return nullptr;
 
             check_arg_guard(arg, mangled);
@@ -3523,7 +3609,7 @@ const ast::Type* SemanticAnalyzer::analyze_call(const ast::CallExpr& call,
             AssignCheck chk = check_assignable_value(ctx, concrete_fn->arg_types[i], arg);
             const std::string context = "argument " + std::to_string(i + 1) +
                                         " in generic call to '" + func_name + "'";
-            if (chk == AssignCheck::NullPtrToReference) return nullptr; // already reported
+            if (chk == AssignCheck::Reported) return nullptr;
             const SourceLocation arg_loc = arg ? arg->loc : loc;
             if (chk == AssignCheck::LiteralOutOfRange)
                 ctx.errors.add(arg_loc, literal_range_error(context, ctx, concrete_fn->arg_types[i], arg_type));
@@ -3572,14 +3658,14 @@ const ast::Type* SemanticAnalyzer::analyze_call(const ast::CallExpr& call,
         }
         for (size_t i = 0; i < call.args.size(); ++i) {
             apply_struct_init_expected(call.args[i], ov->arg_types[i]);
-            arg_types[i] = call.args[i] ? analyze_expr(call.args[i]) : nullptr;
+            arg_types[i] = call.args[i] ? analyze_expr(call.args[i], true) : nullptr;
             if (!arg_types[i]) return nullptr;
         }
     } else {
         for (size_t i = 0; i < call.args.size(); ++i) {
             deferred[i] = inference_is_deferred(call.args[i]);
             if (deferred[i]) continue;
-            arg_types[i] = call.args[i] ? analyze_expr(call.args[i]) : nullptr;
+            arg_types[i] = call.args[i] ? analyze_expr(call.args[i], true) : nullptr;
             if (!arg_types[i]) return nullptr;
         }
 
@@ -3589,7 +3675,7 @@ const ast::Type* SemanticAnalyzer::analyze_call(const ast::CallExpr& call,
         for (size_t i = 0; i < call.args.size(); ++i) {
             if (!deferred[i]) continue;
             apply_struct_init_expected(call.args[i], ov->arg_types[i]);
-            arg_types[i] = call.args[i] ? analyze_expr(call.args[i]) : nullptr;
+            arg_types[i] = call.args[i] ? analyze_expr(call.args[i], true) : nullptr;
             if (!arg_types[i]) return nullptr;
         }
     }
@@ -3613,7 +3699,7 @@ const ast::Type* SemanticAnalyzer::analyze_call(const ast::CallExpr& call,
         AssignCheck chk = check_assignable_value(ctx, ov->arg_types[i], arg);
         const std::string context = "argument " + std::to_string(i + 1) +
                                     " in call to '" + call_name + "'";
-        if (chk == AssignCheck::NullPtrToReference) return nullptr; // already reported
+        if (chk == AssignCheck::Reported) return nullptr;
         const SourceLocation arg_loc = arg ? arg->loc : loc;
         if (chk == AssignCheck::LiteralOutOfRange)
             ctx.errors.add(arg_loc, literal_range_error(context, ctx, ov->arg_types[i], arg_types[i]));
@@ -3738,14 +3824,13 @@ const ast::Type* SemanticAnalyzer::analyze_struct_init(const ast::StructInitExpr
         // this struct declaration, just like a variable initializer does.
         for (size_t i = 0; i < node.args.size(); ++i) {
             apply_struct_init_expected(node.args[i], ss->field_types[i]);
-            const ast::Type* arg_type = analyze_expr(node.args[i]);
+            const ast::Type* arg_type = analyze_expr(node.args[i], true);
             if (!arg_type)
                 return nullptr;
 
             AssignCheck chk = check_assignable_value(ctx, ss->field_types[i], node.args[i]);
             const std::string context = "struct init field '" + ss->field_names[i] + "'";
-            if (chk == AssignCheck::NullPtrToReference)
-                return nullptr; // already reported
+            if (chk == AssignCheck::Reported) return nullptr;
             if (chk == AssignCheck::LiteralOutOfRange)
                 ctx.errors.add(node.args[i]->loc,literal_range_error(context, ctx, ss->field_types[i], arg_type));
             else if (chk != AssignCheck::Ok)
@@ -3769,6 +3854,7 @@ const ast::Type* SemanticAnalyzer::analyze_block(const ast::Block* block) {
         }
     }
 
+    std::erase_if(moved, [&](const auto* sym) { return sym->scope_depth == ctx.symbols.scope_depth(); });
     return ctx.types.get_builtin(TypeKind::Void);
 }
 

@@ -483,21 +483,35 @@ If the condition evaluates to `false`, compilation fails with "guard failed".
   A nonempty literal evaluates each positional value once and invokes only
   the outer hook. A value from another owner transfers its existing state.
   `emit_struct_dtor` calls the outer hook and then fields in reverse order.
-- In concrete IR generation, `gen_expr_as` consumes fresh values and whole
-  owning locals or parameters in owning contexts. `gen_expr` registers
-  unconsumed struct results and literals for cleanup after the full expression.
-  Assignment evaluates the source, destroys the old destination, then copies
-  flattened slots into its storage. The moved source becomes inaccessible.
-  Borrowed receivers, pointer and reference parameters never register cleanup.
+- The parser represents bare `move(x)` as `UnaryOp::Move`. A call such as
+  `point.move(1)` remains a method call. There is no runtime move function.
+- `check_assignable_value` rejects copying a move-only lvalue. A fresh struct
+  literal or result can initialize storage directly. Named sources require
+  `move(x)` for initialization, assignment, by-value arguments and returns.
+  Only whole locals or by-value parameters can move. Self-moves, partial
+  moves and move assignment to fields or array elements are errors.
+- Semantic analysis keeps the existing initialization checks and tracks
+  moved symbols by identity in `SemanticAnalyzer::moved`. Scope exit removes
+  entries for that scope. A moved symbol cannot be read, borrowed, moved
+  again or reinitialized. A new owner may move again. Generic inference
+  reuses argument types so each move is checked once.
+- `move_scope` limits transfers in branches, switches and loops to owners
+  declared inside the path. Unconditional blocks can consume outer owners.
+  Return expressions can consume any local owner of the current function.
+  Their state changes are discarded before checking sibling paths.
+- QuIR loads the source slot and marks its cleanup entry moved. There is no
+  runtime ownership flag. `gen_expr_as` routes owning values to the destination.
+  `gen_expr` registers unconsumed results and literals for cleanup after the
+  full expression. Assignment evaluates the source, destroys the previous
+  destination and installs the flattened slots. A move never reruns a hook.
 - The existing `dtor_stack` tracks local slots, region boundaries, array
   snapshots and shutdown calls. `emit_dtors_to` walks back to lexical,
   break or continue marks. Return evaluates the result first, transfers
   into sret when needed, emits cleanup to zero, then restores compile-time
   ownership for sibling paths. Fallthrough skips already terminated blocks.
-- Ownership checks reject partial moves, moves from globals or borrowed
-  storage, direct use after transfer, and moves out of an enclosing block
-  except on return. A stored direct borrow pins the local. Passing its
-  address directly to a function borrows through that expression. Aliases
+- Globals, pointers and references cannot move. A stored direct borrow
+  pins the local. Passing its address directly to a function borrows
+  through that expression. Aliases
   hidden behind raw pointers or calls are the programmer's responsibility.
   There is no general escape analysis. Process termination and fatal runtime
   errors bypass cleanup.

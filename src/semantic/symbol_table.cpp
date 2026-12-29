@@ -139,6 +139,7 @@ namespace quant::symb_t {
             if (current.contains(name)) {
                 return false;
             }
+            symbol.scope_depth = scopes.size();
             current.emplace(name, std::move(symbol));
             return true;
         }

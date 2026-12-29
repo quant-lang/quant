@@ -12,19 +12,19 @@ struct Handle {
 Handle make(i32 n) {
     Handle h = {n};
     std::io::println(h.id as str);
-    if (n > 0) { return h; }
+    if (n > 0) { return move(h); }
     return {0};
 }
 
-Handle relay(Handle h) { return h; }
+Handle relay(Handle h) { return move(h); }
 void use(Handle h) { std::io::println(h.id as str); }
 void borrow(&Handle h) { std::io::println(h.id as str); }
 
 i32 main() {
     Handle a = relay(make(7));
-    Handle b = a;
+    Handle b = move(a);
     borrow(&b);
-    use(b);
+    use(move(b));
     mut Handle c = make(8);
     c = make(9);
     return 0;

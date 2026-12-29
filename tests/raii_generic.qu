@@ -17,13 +17,13 @@ namespace lib {
 struct Wrap {
     lib::Box<i32> inner;
 }
-T relay<T>(T value) { return value; }
+T relay<T>(T value) { return move(value); }
 
 i32 main() {
     lib::B b = {9};
     {
         Wrap w = {{7}};
-        Wrap r = relay<Wrap>(w);
+        Wrap r = relay<Wrap>(move(w));
     }
     lib::Box<i32> h = lib::Box<i32>{8};
     return 0;

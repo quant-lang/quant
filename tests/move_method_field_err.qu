@@ -1,0 +1,4 @@
+// error: move requires a whole local
+struct A { mut i32 n; @dtor void drop() {} }
+struct Box { A part; A take() { return move(part); } }
+void main() {}

@@ -18,7 +18,7 @@ struct Owner {
 
 Owner make() {
     mut Owner h;
-    return h;
+    return move(h);
 }
 
 i32 read(*Owner h) { return h.data[0]; }

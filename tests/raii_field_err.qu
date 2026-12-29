@@ -1,4 +1,4 @@
 // error: requires a whole local
 struct A { i32 id; @dtor void drop() {} }
 struct S { A child; }
-void main() { S s = {{1}}; A a = s.child; }
+void main() { S s = {{1}}; A a = move(s.child); }

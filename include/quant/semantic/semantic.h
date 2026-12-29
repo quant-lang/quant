@@ -23,6 +23,10 @@ class SemanticAnalyzer {
 
         CompilerContext& ctx;
         const ast::Type* current_function_return_type = nullptr;
+        size_t function_scope = 0;
+        size_t move_scope = 0;
+        std::vector<const symb_t::Symbol*> moved;
+        bool check_live(const symb_t::Symbol& symbol, const SourceLocation& loc);
         // Current function key in the same <struct>::<name> form IR gen uses.
         std::string current_function_name;
         std::vector<std::string> module_namespace;
@@ -42,7 +46,7 @@ class SemanticAnalyzer {
         const symb_t::StructSymbol* current_method_sym = nullptr;
 
         void analyze_stmt(ast::Stmt* stmt);
-        const ast::Type* analyze_expr(ast::Expr* expr);
+        const ast::Type* analyze_expr(ast::Expr* expr, bool allow_move = false);
         const ast::Type* analyze_block(const ast::Block* block);
         const ast::Type* resolve_lvalue(ast::Expr* expr, const SourceLocation& loc);
         void collect_declarations(const std::vector<ast::Stmt*>& stmts);

@@ -71,7 +71,7 @@ Region _create(u64 size) {
     r.data = _region_mmap(size);
     r.offset = 0;
     r.capacity = size;
-    return r;
+    return move(r);
 }
 
 // Deprecated free-function wrappers. Prefer the Region methods.

@@ -1,0 +1,3 @@
+// error: move requires an owning destination
+struct A { mut i32 n; @dtor void drop() {} }
+void main() { A a = {1}; move(a); }

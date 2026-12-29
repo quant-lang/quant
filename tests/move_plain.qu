@@ -1,0 +1,20 @@
+// expect: 7 8 9 7 9
+load "std::io";
+struct Point {
+    mut i32 n;
+    void move(i32 x) { n = x; }
+}
+void main() {
+    mut Point a = {7};
+    mut Point b = a;
+    b.move(8);
+    std::io::println(a.n as str);
+    std::io::println(b.n as str);
+    b = a;
+    *Point p = &a;
+    *Point q = p;
+    a.move(9);
+    std::io::println(p.n as str);
+    std::io::println(b.n as str);
+    std::io::println(q.n as str);
+}

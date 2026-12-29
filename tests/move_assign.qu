@@ -1,0 +1,24 @@
+// expect: new 1 new 2 drop 1 2 new 3 drop 2 done drop 3
+load "std::io";
+
+struct Token {
+    i32 id;
+    @ctor void init() {
+        std::io::println("new");
+        std::io::println(id as str);
+    }
+    @dtor void stop() {
+        std::io::println("drop");
+        std::io::println(id as str);
+    }
+}
+
+void main() {
+    mut Token dst = {1};
+    Token src = {2};
+    dst = move(src);
+    std::io::println(dst.id as str);
+    Token next = {3};
+    dst = move(next);
+    std::io::println("done");
+}

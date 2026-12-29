@@ -1,0 +1,17 @@
+// expect: new 1 2 1
+load "std::io";
+
+struct Record {
+    mut i32 n;
+    @ctor void start() { std::io::println("new"); }
+}
+
+void main() {
+    Record a = {1};
+    mut Record b = a;
+    b.n = 2;
+    std::io::println(a.n as str);
+    std::io::println(b.n as str);
+    b = a;
+    std::io::println(b.n as str);
+}

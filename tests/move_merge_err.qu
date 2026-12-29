@@ -1,0 +1,8 @@
+// error: Cannot transfer an outer owner
+struct A { mut i32 n; @dtor void drop() {} }
+i32 read(bool b) {
+    A a = {1};
+    if (b) { A other = move(a); }
+    return a.n;
+}
+void main() {}

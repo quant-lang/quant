@@ -11,7 +11,7 @@ Result get() {
         *i32 data = alloc(i32, 1);
         data[0] = 42;
         Result result = {data[0]};
-        return result;
+        return move(result);
     }
 }
 void main() {

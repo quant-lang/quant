@@ -1,0 +1,21 @@
+// expect: open 17 17 close 17
+load "std::io";
+
+struct Handle {
+    i32 id;
+    @ctor void start() { std::io::println("open"); }
+    @dtor void stop() {
+        std::io::println("close");
+        std::io::println(id as str);
+    }
+}
+
+void inspect(&Handle h) { std::io::println(h.id as str); }
+void main() {
+    Handle a = {17};
+    inspect(&a);
+    Handle b = move(a);
+    Handle c = move(b);
+    Handle d = move(c);
+    inspect(&d);
+}

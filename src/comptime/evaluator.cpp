@@ -290,6 +290,9 @@ std::optional<Value> Evaluator::eval_unary(const ast::UnaryExpr& node) {
             fail("cannot negate this value at compile time");
             return std::nullopt;
         }
+        case ast::UnaryOp::Move:
+            fail("move requires runtime execution");
+            return std::nullopt;
         case ast::UnaryOp::AddrOf:
             fail("taking an address is not allowed in compile-time expressions");
             return std::nullopt;

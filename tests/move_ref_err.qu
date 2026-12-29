@@ -1,0 +1,4 @@
+// error: Cannot move a borrowed reference
+struct A { mut i32 n; @dtor void drop() {} }
+void take(&A a) { A b = move(a); }
+void main() {}

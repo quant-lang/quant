@@ -1,0 +1,4 @@
+// error: move is a built-in operation
+struct A { mut i32 n; @dtor void drop() {} }
+A move(A x) { return A{}; }
+void main() {}

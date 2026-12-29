@@ -83,6 +83,7 @@ namespace quant::symb_t {
         SymbolData data;
         std::vector<ast::Attribute> attributes;
         std::vector<std::string> owning_module;
+        size_t scope_depth = 0;
     };
 
     // Signature lookup helpers. All of them use structural type equality so
@@ -106,6 +107,7 @@ namespace quant::symb_t {
     public:
         SymbolTable(memory::Arena& a);
 
+        size_t scope_depth() const { return scopes.size(); }
         void enter_scope();
         void exit_scope();
 

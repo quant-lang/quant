@@ -5,12 +5,14 @@ struct Id {
     @ctor void start() { std::io::println(n as str); }
     @dtor void stop() { std::io::println(n as str); }
 }
+Id pass(Id v) { return move(v); }
+
 struct Outer {
     mut Id x;
-    void change(Id v) { x = v; }
+    void change(Id v) { x = pass(move(v)); }
     Outer create(i32 n) { return {{n}}; }
 }
-Outer update(Outer x) { return x; }
+Outer update(Outer x) { return move(x); }
 
 i32 main() {
     mut Outer a = {{1}};

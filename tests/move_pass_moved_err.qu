@@ -1,0 +1,4 @@
+// error: Use after ownership transfer: a
+struct A { mut i32 n; @dtor void drop() {} }
+void take(A x) {}
+void main() { A a = {1}; take(move(a)); take(a); }

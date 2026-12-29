@@ -134,7 +134,6 @@ struct IRGenerator {
     void emit_struct_ctor(Reg ptr, const ast::Type* type, bool defaults);
     void register_struct_dtor(Local local, const ast::Type* type);
     DtorEntry* owner(const ast::Expr& expr);
-    void transfer(const ast::Expr& expr);
     void check_live(Local local, const std::string& name);
     Reg gen_condition(const ast::Expr& expr);
     Reg gen_raw_expr(const ast::Expr& expr);

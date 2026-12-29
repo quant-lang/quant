@@ -1,0 +1,4 @@
+// error: Cannot copy a move-only value
+struct A { mut i32 n; @dtor void drop() {} }
+struct Box { A child; }
+void main() { Box a = {{1}}; A b = a.child; }
