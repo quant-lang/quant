@@ -1,0 +1,15 @@
+module "modules::pack";
+
+load "std::io";
+@hide i32 hidden() { return 3; }
+@public i32 visible() { return hidden() + later(); }
+@unhide i32 restored() { return 10; }
+
+dynamic {
+    @init mut i32 counter;
+    @onbegin void begin_one() {
+        counter = counter + 1;
+        std::io::println("first");
+    }
+    @onend void end_one() { std::io::println("end-first"); }
+}

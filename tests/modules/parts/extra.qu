@@ -1,0 +1,5 @@
+module "a";
+
+load "left";
+load "right";
+i32 both() { return first() + second(); }

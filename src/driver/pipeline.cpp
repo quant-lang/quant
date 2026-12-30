@@ -5,7 +5,6 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
-#include <unordered_set>
 
 #if defined(_WIN32)
 #include <process.h>
@@ -15,7 +14,6 @@
 #define QUANT_GETPID ::getpid
 #endif
 
-#include "quant/attributes/attr_lowering.h"
 #include "quant/frontend/lexer.h"
 #include "quant/frontend/parser.h"
 #include "quant/ir/opt.h"
@@ -175,6 +173,14 @@ bool Pipeline::load() {
     }
 
     mm_->build_graph(entry);
+    if (ctx_.use_static_std) {
+        for (const auto* mod : mm_->ordered_modules()) {
+            if (!mod->name.starts_with("std::")) continue;
+            for (const auto* unit : mod->units) {
+                if (!unit->path.empty()) ctx_.use_static_std = false;
+            }
+        }
+    }
     loaded_ = true;
     return !ctx_.errors.has_errors();
 }
@@ -190,31 +196,7 @@ bool Pipeline::analyze() {
         return false;
     }
 
-    std::unordered_set<modules::Module*> broken;
-    for (auto* mod : mm_->ordered_modules()) {
-        bool dep_broken = false;
-        for (auto* dep : mod->dependencies) {
-            if (broken.count(dep)) {
-                dep_broken = true;
-                break;
-            }
-        }
-        if (mod->had_parse_errors || dep_broken) {
-            broken.insert(mod);
-            continue;
-        }
-
-        quant::attrs::AttrEvaluator attr_eval(ctx_, mod->namespace_path);
-        attr_eval.evaluate(mod->ast);
-
-        quant::sm::SemanticAnalyzer sem(ctx_, mod->namespace_path);
-        size_t errors_before = ctx_.errors.count();
-        sem.analyze(mod->ast, mod);
-        mod->analyzed = true;
-        if (ctx_.errors.count() != errors_before) {
-            broken.insert(mod);
-        }
-    }
+    sm::SemanticAnalyzer::analyze_modules(ctx_, mm_->ordered_modules());
 
     if (ctx_.errors.has_errors()) {
         analyzed_ = true;

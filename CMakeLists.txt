@@ -75,7 +75,8 @@ FetchContent_MakeAvailable(quant-backend)
 # Linux targets are the ones that get a stdlib archive built below.
 set(QUANT_LINUX_TARGETS "")
 
-foreach(_backend IN LISTS QUANT_BACKENDS)
+get_directory_property(_quant_backends DIRECTORY "${quant-backend_SOURCE_DIR}" DEFINITION QUANT_BACKENDS)
+foreach(_backend IN LISTS _quant_backends)
   if(_backend MATCHES "-linux$")
     list(APPEND QUANT_LINUX_TARGETS ${_backend})
   endif()
@@ -178,7 +179,7 @@ add_custom_target(quant_std_embed DEPENDS "${QUANT_STD_EMBED_HEADER}")
 # libquant: the compiler itself (C++)
 # ---------------------------------------------------------------------------
 
-add_library(libquant
+add_library(quant_core OBJECT
     src/frontend/ast.cpp
     src/frontend/lexer.cpp
     src/frontend/parser.cpp
@@ -196,16 +197,18 @@ add_library(libquant
     src/support/symbol_path.cpp
     src/comptime/evaluator.cpp
     src/attributes/attr_lowering.cpp
-    src/driver/pipeline.cpp
 )
-add_dependencies(libquant quant_std_embed)
+add_dependencies(quant_core quant_std_embed)
+set_target_properties(quant_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+add_library(libquant src/driver/pipeline.cpp)
 
 set_target_properties(libquant PROPERTIES
     PREFIX ""
     POSITION_INDEPENDENT_CODE ON
 )
 
-target_link_libraries(libquant PUBLIC quant_compiler_flags)
+target_link_libraries(quant_core PUBLIC quant_compiler_flags)
 
 FetchContent_Declare(arena-alloc
     GIT_REPOSITORY https://github.com/grafmorkov/quant-alloc.git
@@ -218,17 +221,18 @@ add_library(quant-alloc INTERFACE)
 # SYSTEM keeps third-party headers out of our -Wall/-Wextra/-Wpedantic.
 target_include_directories(quant-alloc SYSTEM INTERFACE ${arena-alloc_SOURCE_DIR})
 
-target_include_directories(libquant
+target_include_directories(quant_core
     PUBLIC
         ${PROJECT_SOURCE_DIR}/include
         ${PROJECT_SOURCE_DIR}/include/utils
         ${CMAKE_CURRENT_BINARY_DIR}/generated
 )
-target_compile_definitions(libquant PUBLIC
+target_compile_definitions(quant_core PUBLIC
     QUANT_ROOT="${PROJECT_SOURCE_DIR}"
 )
 
-target_link_libraries(libquant PUBLIC quant-alloc quant-backend)
+target_link_libraries(quant_core PUBLIC quant-alloc quant-backend)
+target_link_libraries(libquant PUBLIC quant_core)
 
 # ---------------------------------------------------------------------------
 # Executables
@@ -242,8 +246,8 @@ target_link_libraries(qu PRIVATE libquant quant_compiler_flags)
 # archives into qu. qu still embeds the .qu sources for semantic analysis, but
 # links stdlib machine code from the archive instead of regenerating it.
 if(QUANT_USE_LIBQU)
-  add_executable(qu_bootstrap src/main.cpp)
-  target_link_libraries(qu_bootstrap PRIVATE libquant quant_compiler_flags)
+  add_executable(qu_bootstrap src/main.cpp src/driver/pipeline.cpp)
+  target_link_libraries(qu_bootstrap PRIVATE quant_core)
   set_target_properties(qu_bootstrap PROPERTIES OUTPUT_NAME qu-bootstrap)
 
   set(QUANT_LIBQU_ARCHIVES "")

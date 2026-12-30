@@ -1,0 +1,6 @@
+module "generics";
+
+i32 check() {
+    Box<i32> b = {identity<i32>(41)};
+    return b.v + hidden();
+}

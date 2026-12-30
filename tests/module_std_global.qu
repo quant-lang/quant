@@ -1,0 +1,5 @@
+// expect: ready
+load "std::io";
+void main() {
+    if ((std::io::input_buf as! u64) != 0) { std::io::println("ready"); }
+}

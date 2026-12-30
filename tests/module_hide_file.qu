@@ -1,0 +1,8 @@
+// expect: 4 4
+load "std::io";
+load "modules::two";
+load "modules::one";
+void main() {
+    std::io::println(one::read() as str);
+    std::io::println(one::part() as str);
+}

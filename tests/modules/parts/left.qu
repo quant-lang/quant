@@ -1,0 +1,15 @@
+module "a";
+
+@private i32 twice(i32 x) { return x * 2; }
+i32 first() { return second(); }
+i32 pick(i32 x) { return x; }
+i32 before(i32 x);
+i32 after(i32 x) { return x + 1; }
+Left get_left() { return {answer}; }
+i32 from_right(Right v) { return v.n; }
+i32 is_red(Color c) {
+    if (c == Color::RED) { return 1; }
+    return 0;
+}
+struct Left { i32 n; }
+enum Size { SMALL, LARGE };

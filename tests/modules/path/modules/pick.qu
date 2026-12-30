@@ -1,0 +1,3 @@
+module "selected";
+
+i32 which() { return 40; }

@@ -1,0 +1,4 @@
+// error: Undefined function: from_parent
+load "modules::tree";
+load "modules::fail::descendant";
+void main() {}

@@ -1,0 +1,4 @@
+// expect: 42
+load "std::io";
+load "modules::path::outer";
+void main() { std::io::println(outer::answer() as str); }

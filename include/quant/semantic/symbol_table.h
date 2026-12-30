@@ -84,6 +84,7 @@ namespace quant::symb_t {
         std::vector<ast::Attribute> attributes;
         std::vector<std::string> owning_module;
         size_t scope_depth = 0;
+        std::string qualified_name;
     };
 
     // Signature lookup helpers. All of them use structural type equality so
@@ -102,6 +103,8 @@ namespace quant::symb_t {
 
         std::unordered_map<std::string, Symbol*> symbols;
         std::unordered_map<std::string, Namespace*> children;
+        std::vector<Namespace*> imports;
+        bool module = false;
     };
     class SymbolTable {
     public:
@@ -153,6 +156,7 @@ namespace quant::symb_t {
         bool declare_symbol_in_namespace(const std::vector<std::string>& ns_path,
                                          const std::string& name, Symbol symbol);
 
+        void import_namespace(Namespace* ns);
         Symbol* lookup(const std::string& name);
         StructSymbol* struct_info(const ast::Type* type);
         bool has_lifecycle(const ast::Type* type, bool destruction_only = false);
@@ -182,7 +186,11 @@ namespace quant::symb_t {
         Symbol* lookup_in_current_container(const std::string& name);
         bool declare_function_impl(const std::string& name, const ast::FuncStmt& fn);
 
-        std::vector<std::unordered_map<std::string, Symbol>> scopes;
+        struct Scope {
+            std::unordered_map<std::string, Symbol> symbols;
+            std::vector<Namespace*> imports;
+        };
+        std::vector<Scope> scopes;
         std::vector<std::string> current_module_ns;
     };
 

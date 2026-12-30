@@ -1,0 +1,17 @@
+module "modules::tree";
+
+load "modules::tree::child";
+@public i32 parent_value() { return 42; }
+@private i32 secret() { return 13; }
+i32 tag() { return 100; }
+i32 pick(i32 n) { return n; }
+i32 pick(i32 n, i32 m) { return n + m; }
+i32 base = 7;
+
+struct Parent { i32 n; }
+enum Flag { ON, OFF };
+T identity<T>(T x) { return x; }
+
+namespace tools {
+    i32 add(i32 x) { return x + 1; }
+}

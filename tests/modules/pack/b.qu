@@ -1,0 +1,15 @@
+module "modules::pack";
+
+load "std::io";
+load "helper";
+i32 later() { return parts_helper::answer(); }
+
+dynamic {
+    mut i32 second = 20;
+    @onbegin void begin_two() {
+        counter = counter + 1;
+        second = second + 3;
+        std::io::println("second");
+    }
+    @onend void end_two() { std::io::println("end-second"); }
+}

@@ -1,0 +1,10 @@
+@hide
+module "header";
+
+i32 hidden() { return 3; }
+
+dynamic {
+    @init mut i32 counter;
+    @onbegin void begin() { counter = counter + 1; }
+    @onend void end() {}
+}

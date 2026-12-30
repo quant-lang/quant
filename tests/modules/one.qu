@@ -1,0 +1,4 @@
+module "one";
+
+@hide i32 local() { return 4; }
+@public i32 read() { return part(); }

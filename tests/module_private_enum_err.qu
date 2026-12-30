@@ -1,0 +1,4 @@
+// error: Cannot access private symbol 'BAD'
+load "modules::generic";
+using generics;
+void main() { if (generics::Code::BAD == generics::Code::GOOD) { return; } }

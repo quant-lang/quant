@@ -1,0 +1,3 @@
+// error: Unknown imported module: no_such_quant_module
+load "no_such_quant_module";
+void main() {}

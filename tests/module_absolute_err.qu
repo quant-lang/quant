@@ -1,0 +1,3 @@
+// error: Invalid module path
+load "/tmp/other";
+void main() {}

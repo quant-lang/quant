@@ -1,0 +1,4 @@
+// expect: 84
+load "std::io";
+load "modules::parts::extra";
+void main() { std::io::println(a::both() as str); }

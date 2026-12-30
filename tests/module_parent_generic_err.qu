@@ -1,0 +1,4 @@
+// error: Cannot access private symbol 'internal'
+load "modules::generic";
+load "modules::fail::parent_generic";
+void main() {}

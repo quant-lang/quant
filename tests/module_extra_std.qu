@@ -1,0 +1,4 @@
+// expect: 42
+load "std::io";
+load "modules::extra_std";
+void main() { std::io::println(std::extra::answer() as str); }

@@ -1,0 +1,3 @@
+module "right";
+
+load "cycle_a";

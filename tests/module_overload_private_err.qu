@@ -1,0 +1,4 @@
+// error: Cannot access private symbol 'choose'
+load "modules::dir";
+using modules::dir;
+i32 main() { return choose(1); }

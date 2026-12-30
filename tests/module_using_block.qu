@@ -1,0 +1,10 @@
+// expect: 42 5 21
+load "std::io";
+load "modules::parts::right";
+load "modules::parts::left";
+void main() {
+    using a;
+    std::io::println(first() as str);
+    std::io::println(pick(2, 3) as str);
+    std::io::println(answer as str);
+}

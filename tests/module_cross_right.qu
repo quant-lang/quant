@@ -1,0 +1,17 @@
+// expect: 42 3 7 9 11 1 2 14 17
+load "std::io";
+load "modules::parts::right";
+load "modules::parts::left";
+using a;
+
+void main() {
+    std::io::println(first() as str);
+    std::io::println(pick(3) as str);
+    std::io::println(pick(3, 4) as str);
+    std::io::println(before(10) as str);
+    std::io::println(after(10) as str);
+    std::io::println(is_red(a::Color::RED) as str);
+    std::io::println(is_large(a::Size::LARGE) as str);
+    std::io::println(from_left({14}) as str);
+    std::io::println(from_right({17}) as str);
+}

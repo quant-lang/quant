@@ -9,6 +9,7 @@
 #include "quant/attributes/attr_lowering.h"
 #include "quant/frontend/ast.h"
 #include "qu-ir/ir.h"
+#include "backend/symbol_table.h"
 #include "quant/support/symbol_path.h"
 #include "utils/logger.h"
 
@@ -103,6 +104,11 @@ const ast::Type* canonicalize_ir_type(CompilerContext& ctx, const ast::Type* typ
         auto* ss = ctx.symbols.struct_info(type);
         if (ss && !ss->qualified_name.empty()) return ctx.types.get_struct(ss->qualified_name);
     }
+    if (!new_args.empty()) {
+        auto* sym = lookup_struct(ctx, base);
+        if (sym && !sym->qualified_name.empty())
+            return ctx.types.get_generic_instantiation(sym->qualified_name, new_args);
+    }
     if (base.find("::") != std::string::npos) {
         if (args_changed) {
             return ctx.types.get_generic_instantiation(base, new_args);
@@ -110,22 +116,9 @@ const ast::Type* canonicalize_ir_type(CompilerContext& ctx, const ast::Type* typ
         return type;
     }
 
-    // Generic base names stay as written; non-generic structs get their
-    // module qualifier.
-    if (ctx.types.get_generic_struct(base)) {
-        if (!args_changed) return type;
-        return ctx.types.get_generic_instantiation(base, new_args);
-    }
-
-    std::string canonical_base;
-    if (auto* sym = lookup_struct(ctx, base)) {
-        if (!sym->owning_module.empty()) {
-            canonical_base = support::join_namespace(sym->owning_module) +
-                             "::" + base;
-        }
-    }
-    if (canonical_base.empty()) return type;
-
+    auto* sym = lookup_struct(ctx, base);
+    if (!sym || sym->qualified_name.empty()) return type;
+    const auto& canonical_base = sym->qualified_name;
     return ctx.types.get_struct(canonical_base);
 }
 
@@ -678,7 +671,7 @@ void IRGenerator::gen_program(std::span<quant::modules::Module* const> modules) 
 
                 std::visit(overloaded{
                     [&](const ast::VarDecl& v) {
-                        auto* sym = ctx.symbols.lookup(v.name);
+                        auto* sym = ctx.symbols.lookup_current_namespace(v.name);
                         if (!sym) {
                             return;
                         }
@@ -687,20 +680,15 @@ void IRGenerator::gen_program(std::span<quant::modules::Module* const> modules) 
                             return;
                         }
 
-                        const std::string qname = support::qualify_name(
-                            sym->owning_module, {}, v.name
-                        );
-                        uint32_t gid = register_global(qname, vs->type);
+                        uint32_t gid = register_global(sym->qualified_name, vs->type);
                         if (is_std) std_global_ids.insert(gid);
-                        if (ctx.symbols.has_lifecycle(vs->type))
-                            startup.push_back({module, &v, nullptr});
+                        if (!is_std && (ctx.symbols.has_lifecycle(vs->type) || v.value))
+                            startup.push_back({module, &v, nullptr, ctx.symbols.get_current_namespace()});
                     },
                 [&](const ast::NamespaceStmt& ns) {
-                    namespace_stack.push_back(ns.name);
-                    if (ns.body) {
-                        self(self, ns.body->stmts, module);
-                    }
-                    namespace_stack.pop_back();
+                    ctx.symbols.enter_namespace(ns.name);
+                    if (ns.body) self(self, ns.body->stmts, module);
+                    ctx.symbols.exit_namespace();
                 },
                 [&](const ast::DynamicStmt& d) {
                     if (d.body) self(self, d.body->stmts, module);
@@ -725,16 +713,15 @@ void IRGenerator::gen_program(std::span<quant::modules::Module* const> modules) 
     for (auto* mod : modules) {
         if (!mod) continue;
 
-        // Static stdlib is linked from .a, so skip its IR generation.
-        if (ctx.use_static_std && mod->name.rfind("std::", 0) == 0) continue;
-
         gen_module(*mod);
     }
 
     // Mark static stdlib symbols as extern for linker resolution.
     if (ctx.use_static_std) {
-        for (uint32_t id : std_func_ids)
+        for (uint32_t id : std_func_ids) {
             program.functions[id].is_extern = true;
+            program.functions[id].syscall_number = -1;
+        }
 
         for (uint32_t id : std_global_ids)
             program.globals[id].is_extern = true;
@@ -771,6 +758,9 @@ void IRGenerator::gen_program(std::span<quant::modules::Module* const> modules) 
         current_func->temp_count = 0;
         current_func->extra_stack = 0;
         current_func->is_extern = fn.is_extern;
+        // The archive can contain its own instantiation of the same generic.
+        if (ctx.use_static_std && !fn.is_extern && fkey.starts_with("std::"))
+            current_func->export_name = "qk_inst_" + asm_mangle(fkey);
 
         current_func->is_entry = false;
         current_func_return_type = fn.return_type;
@@ -920,6 +910,16 @@ void IRGenerator::gen_function(const ast::FuncStmt& func) {
         return;
     }
 
+    if (!func.body && !func.is_extern) {
+        const auto* sym = ctx.symbols.lookup_current_namespace(fn_key);
+        const auto* fs = sym ? std::get_if<symb_t::FuncSymbol>(&sym->data) : nullptr;
+        if (fs) {
+            std::vector<const ast::Type*> args;
+            for (const auto& arg : func.args) args.push_back(arg.type);
+            const auto* ov = symb_t::find_overload(*fs, args);
+            if (ov && ov->is_defined) return;
+        }
+    }
     const bool is_method = func.struct_name != nullptr;
 
     IRFunction* saved_func = current_func;
@@ -1005,8 +1005,9 @@ void IRGenerator::gen_function(const ast::FuncStmt& func) {
     // A declaration without a body is a forward declaration. The definition
     // (when present) reuses the same pre-collected function id and fills in
     // the body; until then the slot must not look like a concrete definition.
-    if (func.is_extern || !func.body) {
-        if (!func.body) current_func->is_extern = true;
+    // Keep ABI attributes even when the body comes from the stdlib archive.
+    if (func.is_extern || !func.body || (ctx.use_static_std && current_module->name.starts_with("std::"))) {
+        current_func->is_extern = true;
         current_func = saved_func;
         next_reg = saved_next_reg;
         next_local = saved_next_local;
@@ -1071,9 +1072,17 @@ void IRGenerator::gen_startup() {
         }
         const auto& var = *item.var;
         const auto* type = canonicalize_ir_type(ctx, var.type);
-        const auto ptr = new_reg();
-        emit(IRLoadGlobalAddr{ptr, global_ids.at(support::qualify_name(path, {}, var.name))});
+        ctx.symbols.set_current_namespace(item.scope);
+        const auto* sym = ctx.symbols.lookup_current_namespace(var.name);
+        const auto gid = global_ids.at(sym->qualified_name);
         const auto mark = dtor_stack.size();
+        if (type->kind != TypeKind::Struct) {
+            emit(IRStoreGlobal{gid, gen_expr_as(*var.value, type)});
+            finish_temporaries(mark);
+            continue;
+        }
+        const Reg ptr = new_reg();
+        emit(IRLoadGlobalAddr{ptr, gid});
         if (var.value) copy_struct(ptr, gen_expr_as(*var.value, type), type);
         else emit_struct_ctor(ptr, type, true);
         finish_temporaries(mark);
@@ -1086,6 +1095,7 @@ void IRGenerator::gen_startup() {
 }
 
 void IRGenerator::gen_block(const ast::Block& block) {
+    ctx.symbols.enter_scope();
     const bool outer_terminated = current_terminated;
     current_terminated = false;
 
@@ -1107,6 +1117,7 @@ void IRGenerator::gen_block(const ast::Block& block) {
     type_scopes.pop_back();
     local_scopes.pop_back();
 
+    ctx.symbols.exit_scope();
     current_terminated = outer_terminated || block_terminated;
 }
 
@@ -1504,8 +1515,10 @@ void IRGenerator::gen_stmt(const ast::Stmt& stmt) {
         [&](const ast::LoadStmt&) {
             // compile-time only
         },
-        [&](const ast::UsingStmt&) {
-            // compile-time only
+        [&](const ast::UsingStmt& us) {
+            if (current_func) {
+                if (auto* ns = ctx.symbols.resolve_namespace(us.path)) ctx.symbols.import_namespace(ns);
+            }
         },
 
         [&](const ast::RegionStmt& node) {
@@ -1949,28 +1962,8 @@ const ast::Type* IRGenerator::expr_static_type(const ast::Expr& expr) {
                     return expr.resolved_type;
                 }
 
-                // Type args may still be generic params, so rebuild the name.
-                std::string mangled;
-                if (!c.type_args.empty()) {
-                    std::vector<const ast::Type*> args;
-                    args.reserve(c.type_args.size());
-                    for (const ast::Type* arg : c.type_args) {
-                        const ast::Type* resolved = arg;
-                        if (current_type_subst) {
-                            resolved = ctx.types.substitute_type(
-                                resolved, *current_type_subst);
-                        }
-                        args.push_back(resolved);
-                    }
-                    mangled = ctx.types.mangle_func_name(
-                        support::join_namespace(support::flatten_path(c.callee)),
-                        args);
-                } else if (!c.resolved_mangled_name.empty()) {
-                    mangled = implicit_call_mangled(c);
-                    if (mangled.empty()) {
-                        mangled = c.resolved_mangled_name;
-                    }
-                }
+                auto mangled = implicit_call_mangled(c);
+                if (mangled.empty()) mangled = c.resolved_mangled_name;
                 if (!mangled.empty()) {
                     auto it = ctx.generic_return_types.find(mangled);
                     if (it != ctx.generic_return_types.end()) {
@@ -2018,8 +2011,7 @@ const ast::Type* IRGenerator::struct_init_type(const ast::StructInitExpr& node) 
     if (node.type_ref) {
         if (const auto* var = std::get_if<ast::VarExpr>(&node.type_ref->kind)) {
             if (!node.type_args.empty()) {
-                struct_type = ctx.types.get_generic_instantiation(
-                    var->name, resolve_args());
+                struct_type = ctx.types.get_deferred_generic(var->name, resolve_args());
             }
             if (!struct_type) {
                 struct_type = ctx.types.get_struct(var->name);
@@ -2029,8 +2021,7 @@ const ast::Type* IRGenerator::struct_init_type(const ast::StructInitExpr& node) 
             const std::string full_name =
                 support::join_namespace(support::flatten_path(&expr));
             if (!node.type_args.empty()) {
-                struct_type = ctx.types.get_generic_instantiation(
-                    full_name, resolve_args());
+                struct_type = ctx.types.get_deferred_generic(full_name, resolve_args());
             }
             if (!struct_type) {
                 struct_type = ctx.types.get_struct(full_name);
@@ -2114,6 +2105,10 @@ Reg IRGenerator::gen_raw_expr(const ast::Expr& expr) {
     };
 
     auto resolve_function_id = [&](const std::vector<std::string>& path) -> uint32_t {
+        if (auto* sym = resolve_qualified(ctx, path); sym && !sym->qualified_name.empty()) {
+            auto id = function_ids.find(sym->qualified_name);
+            if (id != function_ids.end()) return id->second;
+        }
         const std::string qname = support::join_namespace(path);
         auto it = function_ids.find(qname);
         if (it != function_ids.end()) {
@@ -2276,13 +2271,11 @@ Reg IRGenerator::gen_raw_expr(const ast::Expr& expr) {
             if (auto* vs = std::get_if<symb_t::VarSymbol>(&sym->data)) {
                 if (!vs->is_mut && vs->const_value.has_value()) {
                     const uint32_t dst = new_reg();
-                    emit(IRLoadConst{ dst, static_cast<int32_t>(*vs->const_value) });
+                    emit(IRLoadConst{dst, *vs->const_value});
                     return dst;
                 }
 
-                const std::string qname = support::qualify_name(
-                    sym->owning_module, {}, node.name
-                );
+                const auto& qname = sym->qualified_name;
                 auto git = global_ids.find(qname);
                 if (git != global_ids.end()) {
                     const uint32_t dst = new_reg();
@@ -2386,9 +2379,7 @@ Reg IRGenerator::gen_raw_expr(const ast::Expr& expr) {
                     if (gsym) {
                         if (auto* gvs = std::get_if<symb_t::VarSymbol>(&gsym->data)) {
                             if (gvs->is_mut || !gvs->const_value.has_value()) {
-                                const std::string qname = support::qualify_name(
-                                    gsym->owning_module, {}, var->name
-                                );
+                                const auto& qname = gsym->qualified_name;
                                 auto git = global_ids.find(qname);
                                 if (git != global_ids.end()) {
                                     const uint32_t dst = new_reg();
@@ -2486,9 +2477,7 @@ Reg IRGenerator::gen_raw_expr(const ast::Expr& expr) {
                     ctx.errors.add("Cannot assign to immutable variable: " + var->name); return 0;
                 }
 
-                const std::string qname = support::qualify_name(
-                    sym->owning_module, {}, var->name
-                );
+                const auto& qname = sym->qualified_name;
                 auto git = global_ids.find(qname);
                 if (git != global_ids.end()) {
                     const ast::Type* type = canonicalize_ir_type(ctx, symbol_type(*sym));
@@ -2728,28 +2717,8 @@ Reg IRGenerator::gen_raw_expr(const ast::Expr& expr) {
                 }
             }
 
-            // Handle generic function calls: use mangled name. The mangling
-            // must include the full module path to match the semantic pass's
-            // instantiation name (e.g. "gm::g<i32>" -> "gm::g$4").
-            std::string mangled;
-            if (!node.type_args.empty()) {
-                std::vector<const ast::Type*> resolved_type_args;
-                for (const auto* arg : node.type_args) {
-                    const ast::Type* a = arg;
-                    if (current_type_subst) {
-                        a = ctx.types.substitute_type(a, *current_type_subst);
-                    }
-                    resolved_type_args.push_back(a);
-                }
-                mangled = ctx.types.mangle_func_name(support::join_namespace(callee_path), resolved_type_args);
-            } else if (!node.resolved_mangled_name.empty()) {
-                // Implicit generic call. The shared node keeps the last
-                // instantiation name, so prefer the record for this function.
-                mangled = implicit_call_mangled(node);
-                if (mangled.empty()) {
-                    mangled = node.resolved_mangled_name;
-                }
-            }
+            auto mangled = implicit_call_mangled(node);
+            if (mangled.empty()) mangled = node.resolved_mangled_name;
             const bool is_generic_call = !node.type_args.empty() || !node.resolved_mangled_name.empty();
 
             auto* fn_sym = resolve_qualified(ctx, callee_path);
@@ -2829,9 +2798,15 @@ Reg IRGenerator::gen_raw_expr(const ast::Expr& expr) {
             auto* sym = resolve_qualified(ctx, path);
             if (sym) {
                 if (auto* vs = std::get_if<symb_t::VarSymbol>(&sym->data)) {
-                    if (vs->const_value.has_value()) {
-                        const uint32_t dst = new_reg();
-                        emit(IRLoadConst{ dst, static_cast<int32_t>(*vs->const_value) });
+                    const Reg dst = new_reg();
+                    if (!vs->is_mut && vs->const_value.has_value()) {
+                        emit(IRLoadConst{dst, *vs->const_value});
+                        return dst;
+                    }
+                    auto it = global_ids.find(sym->qualified_name);
+                    if (it != global_ids.end()) {
+                        if (vs->type->kind == TypeKind::Struct) emit(IRLoadGlobalAddr{dst, it->second});
+                        else emit(IRLoadGlobal{dst, it->second});
                         return dst;
                     }
                 }

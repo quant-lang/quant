@@ -1,0 +1,8 @@
+// expect: 42 30
+load "std::io";
+load "modules::dir";
+using modules::dir;
+void main() {
+    std::io::println(answer() as str);
+    std::io::println(choose() as str);
+}

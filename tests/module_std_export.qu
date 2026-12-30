@@ -1,0 +1,4 @@
+// expect: 42
+load "std::format";
+load "std::io";
+void main() { std::io::println(std::format::format_i64(42)); }

@@ -166,12 +166,8 @@ bool build_ir(const Options& opts, const std::filesystem::path& input,
     mm.build_graph(entry);
     if (ctx.errors.has_errors()) return false;
 
-    for (auto* mod : mm.ordered_modules()) {
-        sm::SemanticAnalyzer sem(ctx, mod->namespace_path);
-        sem.analyze(mod->ast, mod);
-        if (ctx.errors.has_errors()) return false;
-        mod->analyzed = true;
-    }
+    sm::SemanticAnalyzer::analyze_modules(ctx, mm.ordered_modules());
+    if (ctx.errors.has_errors()) return false;
 
     codegen::IRGenerator irgen(ctx);
     irgen.gen_program(mm.ordered_modules());

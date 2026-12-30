@@ -1,0 +1,9 @@
+module "generics";
+
+@private i32 hidden() { return 1; }
+@public T identity<T>(T v) { return v; }
+@private T internal<T>(T v) { return v; }
+@private struct Secret { i32 n; }
+@private enum Code { BAD, GOOD };
+struct Box<T> { T v; }
+@private struct PrivateBox<T> { T data; }

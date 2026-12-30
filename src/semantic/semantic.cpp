@@ -5,6 +5,7 @@
 #include "quant/support/symbol_path.h"
 #include "quant/comptime/evaluator.h"
 #include "quant/attributes/attributes.h"
+#include "quant/attributes/attr_lowering.h"
 #include <cstdint>
 #include <cmath>
 #include <algorithm>
@@ -507,6 +508,7 @@ bool is_assignable(const ast::Type* to, const ast::Type* from) {
 
 std::string canonical_symbol_qname(const symb_t::Symbol& sym,
                                    const std::vector<std::string>& path) {
+    if (!sym.qualified_name.empty()) return sym.qualified_name;
     std::vector<std::string> parts = path;
     const bool already_qualified = parts.size() >= sym.owning_module.size()
         && std::equal(sym.owning_module.begin(), sym.owning_module.end(), parts.begin());
@@ -1020,159 +1022,128 @@ namespace {
     }
 }
 
-void SemanticAnalyzer::analyze(const std::vector<ast::Stmt*>& stmts, modules::Module* mod) {
-    current_module = mod;
+static void apply_visibility(const std::vector<ast::Stmt*>& stmts, bool hidden) {
+    auto apply = [&](std::vector<ast::Attribute>& attrs, bool declaration = true) {
+        std::erase_if(attrs, [&](const auto& attr) {
+            if (attr.name == "hide") hidden = true;
+            else if (attr.name == "unhide") hidden = false;
+            else return false;
+            return true;
+        });
+        if (declaration && hidden && !has_attr(attrs, "public") && !has_attr(attrs, "private"))
+            attrs.push_back({"private", {}});
+    };
+    for (auto* stmt : stmts) {
+        if (!stmt) continue;
+        std::visit(overloaded{
+            [&](ast::ModuleDecl& decl) { apply(decl.attributes, false); },
+            [&](ast::FuncStmt& fn) { apply(fn.attributes); },
+            [&](ast::VarDecl& var) { apply(var.attributes); },
+            [&](ast::EnumDecl& en) { apply(en.attributes); },
+            [&](ast::StructDecl& str) {
+                apply(str.attributes);
+                for (auto& field : str.fields)
+                    std::visit([&](auto& member) { apply(member.attributes); }, field);
+            },
+            [&](const ast::DynamicStmt& d) {
+                if (d.body) apply_visibility(d.body->stmts, hidden);
+            },
+            [&](const ast::NamespaceStmt& ns) {
+                if (ns.body) apply_visibility(ns.body->stmts, hidden);
+            },
+            [&](const auto&) {}
+        }, stmt->kind);
+    }
+}
+
+void SemanticAnalyzer::analyze_modules(CompilerContext& ctx, const std::vector<modules::Module*>& ordered) {
+    std::unordered_set<modules::Module*> broken;
+    for (auto pass : {Pass::Names, Pass::Declarations, Pass::Globals, Pass::Bodies}) {
+        for (auto* mod : ordered) {
+            if (broken.count(mod)) continue;
+            bool dep_broken = false;
+            for (const auto& dep : mod->dependencies) {
+                if (broken.count(dep.module)) dep_broken = true;
+            }
+            if (mod->had_parse_errors || dep_broken) {
+                broken.insert(mod);
+                continue;
+            }
+            if (pass == Pass::Names) {
+                attrs::AttrEvaluator attr_eval(ctx, mod->namespace_path);
+                attr_eval.evaluate(mod->ast);
+            }
+            SemanticAnalyzer sem(ctx, mod->namespace_path);
+            const auto before = ctx.errors.count();
+            sem.analyze(*mod, pass);
+            if (ctx.errors.count() != before) broken.insert(mod);
+            mod->analyzed = pass == Pass::Bodies;
+        }
+    }
+}
+
+void SemanticAnalyzer::analyze(modules::Module& mod, Pass pass) {
+    const auto& stmts = mod.ast;
     ctx.symbols.set_current_module_ns(module_namespace);
 
-    // Process @hide / @unhide toggles and apply visibility.
-    // @hide makes all subsequent declarations private by default;
-    // @unhide reverts to public by default.
-    // Individual @public / @private override the current mode.
-    if (current_module) {
-        bool hidden = false;
-
-        for (auto* stmt : stmts) {
-            if (!stmt) continue;
-            std::visit(overloaded{
-                [&](ast::FuncStmt& fn) {
-                    for (auto it = fn.attributes.begin(); it != fn.attributes.end(); ) {
-                        if (it->name == "hide") {
-                            hidden = true;
-                            it = fn.attributes.erase(it);
-                        } else if (it->name == "unhide") {
-                            hidden = false;
-                            it = fn.attributes.erase(it);
-                        } else {
-                            ++it;
-                        }
-                    }
-                    if (hidden && !has_attr(fn.attributes, "public") && !has_attr(fn.attributes, "private")) {
-                        fn.attributes.push_back({"private", {}});
-                    }
-                },
-                [&](ast::StructDecl& str) {
-                    for (auto it = str.attributes.begin(); it != str.attributes.end(); ) {
-                        if (it->name == "hide") {
-                            hidden = true;
-                            it = str.attributes.erase(it);
-                        } else if (it->name == "unhide") {
-                            hidden = false;
-                            it = str.attributes.erase(it);
-                        } else {
-                            ++it;
-                        }
-                    }
-                    if (hidden && !has_attr(str.attributes, "public") && !has_attr(str.attributes, "private")) {
-                        str.attributes.push_back({"private", {}});
-                    }
-                    // Apply hidden state to struct methods and fields
-                    for (auto& value : str.fields) {
-                        if (auto* fn = std::get_if<ast::FuncStmt>(&value)) {
-                            for (auto it = fn->attributes.begin(); it != fn->attributes.end(); ) {
-                                if (it->name == "hide") {
-                                    hidden = true;
-                                    it = fn->attributes.erase(it);
-                                } else if (it->name == "unhide") {
-                                    hidden = false;
-                                    it = fn->attributes.erase(it);
-                                } else {
-                                    ++it;
-                                }
-                            }
-                            if (hidden && !has_attr(fn->attributes, "public") && !has_attr(fn->attributes, "private")) {
-                                fn->attributes.push_back({"private", {}});
-                            }
-                        } else if (auto* field = std::get_if<ast::StructField>(&value)) {
-                            for (auto it = field->attributes.begin(); it != field->attributes.end(); ) {
-                                if (it->name == "hide") {
-                                    hidden = true;
-                                    it = field->attributes.erase(it);
-                                } else if (it->name == "unhide") {
-                                    hidden = false;
-                                    it = field->attributes.erase(it);
-                                } else {
-                                    ++it;
-                                }
-                            }
-                            if (hidden && !has_attr(field->attributes, "public") && !has_attr(field->attributes, "private")) {
-                                field->attributes.push_back({"private", {}});
-                            }
-                        }
-                    }
-                },
-                [&](ast::VarDecl& var) {
-                    for (auto it = var.attributes.begin(); it != var.attributes.end(); ) {
-                        if (it->name == "hide") {
-                            hidden = true;
-                            it = var.attributes.erase(it);
-                        } else if (it->name == "unhide") {
-                            hidden = false;
-                            it = var.attributes.erase(it);
-                        } else {
-                            ++it;
-                        }
-                    }
-                    if (hidden && !has_attr(var.attributes, "public") && !has_attr(var.attributes, "private")) {
-                        var.attributes.push_back({"private", {}});
-                    }
-                },
-                [&](ast::EnumDecl& enm) {
-                    for (auto it = enm.attributes.begin(); it != enm.attributes.end(); ) {
-                        if (it->name == "hide") {
-                            hidden = true;
-                            it = enm.attributes.erase(it);
-                        } else if (it->name == "unhide") {
-                            hidden = false;
-                            it = enm.attributes.erase(it);
-                        } else {
-                            ++it;
-                        }
-                    }
-                    if (hidden && !has_attr(enm.attributes, "public") && !has_attr(enm.attributes, "private")) {
-                        enm.attributes.push_back({"private", {}});
-                    }
-                },
-                [&](ast::ModuleDecl& mod_decl) {
-                    for (auto it = mod_decl.attributes.begin(); it != mod_decl.attributes.end(); ) {
-                        if (it->name == "hide") {
-                            hidden = true;
-                            current_module->attributes.push_back({"hide", {}});
-                            it = mod_decl.attributes.erase(it);
-                        } else if (it->name == "unhide") {
-                            hidden = false;
-                            it = mod_decl.attributes.erase(it);
-                        } else {
-                            ++it;
-                        }
-                    }
-                },
-                [&](const auto&) {}
-            }, stmt->kind);
-        }
+    if (pass == Pass::Names) {
+        for (const auto* unit : mod.units) apply_visibility(unit->ast, false);
     }
 
     for (const auto& part : module_namespace) {
         ctx.symbols.enter_namespace(part);
     }
 
-    // Resolve module-level `using` imports before declaration collection so
-    // that bare imported names (structs, enums, functions) in signatures get
-    // canonicalized to their owning-module types during collect_declarations.
+    switch (pass) {
+        case Pass::Names:
+            collect_names(stmts);
+            break;
+        case Pass::Declarations:
+            collect_declarations(stmts);
+            break;
+        case Pass::Globals:
+            analyze_globals(stmts);
+            break;
+        case Pass::Bodies:
+            for (auto* stmt : stmts) analyze_stmt(stmt);
+            break;
+    }
+    for (size_t i = 0; i < module_namespace.size(); ++i) ctx.symbols.exit_namespace();
+}
+
+void SemanticAnalyzer::collect_names(const std::vector<ast::Stmt*>& stmts) {
     for (auto* stmt : stmts) {
         if (!stmt) continue;
-        if (std::holds_alternative<ast::UsingStmt>(stmt->kind)) {
-            analyze_using(std::get<ast::UsingStmt>(stmt->kind), stmt->loc);
+        if (auto* ns = std::get_if<ast::NamespaceStmt>(&stmt->kind)) {
+            NamespaceGuard guard(ctx.symbols, ns->name);
+            NamespacePathGuard path_guard(namespace_path, ns->name);
+            if (ns->body) collect_names(ns->body->stmts);
+        } else if (auto* str = std::get_if<ast::StructDecl>(&stmt->kind)) {
+            symb_t::StructSymbol type;
+            type.qualified_name = full_qualified(module_namespace, namespace_path, str->name);
+            if (!ctx.symbols.declare_symbol(str->name, {str->name, std::move(type), str->attributes}))
+                ctx.errors.add(stmt->loc, "Struct redeclaration: " + str->name);
+        } else if (auto* en = std::get_if<ast::EnumDecl>(&stmt->kind)) {
+            const auto* type = ctx.types.get_enum(full_qualified(module_namespace, namespace_path, en->name));
+            if (!ctx.symbols.declare_enum(en->name, en->variants, en->attributes, type))
+                ctx.errors.add(stmt->loc, "Enum redeclaration: " + en->name);
         }
     }
+}
 
-    collect_declarations(stmts);
-
+void SemanticAnalyzer::analyze_globals(const std::vector<ast::Stmt*>& stmts) {
     for (auto* stmt : stmts) {
-        analyze_stmt(stmt);
-    }
-
-    for (size_t i = 0; i < module_namespace.size(); ++i) {
-        ctx.symbols.exit_namespace();
+        if (!stmt) continue;
+        if (auto* var = std::get_if<ast::VarDecl>(&stmt->kind)) {
+            analyze_var_decl(*var, stmt->loc);
+        } else if (auto* ns = std::get_if<ast::NamespaceStmt>(&stmt->kind)) {
+            NamespaceGuard guard(ctx.symbols, ns->name);
+            if (ns->body) analyze_globals(ns->body->stmts);
+        } else if (auto* d = std::get_if<ast::DynamicStmt>(&stmt->kind)) {
+            ++dynamic_depth;
+            if (d->body) analyze_globals(d->body->stmts);
+            --dynamic_depth;
+        }
     }
 }
 
@@ -1213,10 +1184,15 @@ const ast::Type* SemanticAnalyzer::canonicalize_struct_type(const ast::Type* typ
     auto* sym = lookup_struct(ctx, base);
 
     if (sym) {
-        if (const auto* es =  std::get_if<symb_t::EnumSymbol>(&sym->data)) {
+        if (std::holds_alternative<symb_t::StructSymbol>(sym->data) ||
+            std::holds_alternative<symb_t::EnumSymbol>(sym->data))
+            check_visibility(*sym, base, ctx.errors.fallback_location());
+        if (const auto* es = std::get_if<symb_t::EnumSymbol>(&sym->data)) {
             return es->type;
         }
     }
+    if (!type->type_args.empty() && sym && !sym->qualified_name.empty())
+        return ctx.types.get_deferred_generic(sym->qualified_name, new_args);
     if (type->type_args.empty()) {
         auto* ss = ctx.symbols.struct_info(type);
         if (ss && !ss->qualified_name.empty()) return ctx.types.get_struct(ss->qualified_name);
@@ -1239,7 +1215,7 @@ const ast::Type* SemanticAnalyzer::canonicalize_struct_type(const ast::Type* typ
         return ctx.types.get_builtin(TypeKind::I32);
     }
 
-    std::string canonical = support::join_namespace(sym->owning_module) + "::" + base;
+    std::string canonical = sym->qualified_name.empty() ? base : sym->qualified_name;
     if (canonical == type->struct_name) {
         if (args_changed) return ctx.types.get_deferred_generic(base, new_args);
         return type;
@@ -1275,6 +1251,10 @@ void SemanticAnalyzer::apply_struct_init_expected(ast::Expr* expr, const ast::Ty
 
 void SemanticAnalyzer::collect_declarations(const std::vector<ast::Stmt*>& stmts) {
     for (auto* stmt : stmts) {
+        if (!stmt) continue;
+        if (const auto* us = std::get_if<ast::UsingStmt>(&stmt->kind)) analyze_using(*us, stmt->loc);
+    }
+    for (auto* stmt : stmts) {
         if (!stmt) {
             continue;
         }
@@ -1302,12 +1282,12 @@ void SemanticAnalyzer::collect_declarations(const std::vector<ast::Stmt*>& stmts
                     def.module_namespace = module_namespace;
                     def.module_namespace.insert(
                         def.module_namespace.end(), namespace_path.begin(), namespace_path.end());
-                    std::string qualified = generic_key(namespace_path, fn.name);
-                    ctx.types.register_generic_func(qualified, def);
-                    std::string full_q = full_qualified(module_namespace, namespace_path, fn.name);
-                    if (full_q != qualified) {
-                        ctx.types.register_generic_func(full_q, def);
+                    const auto name = full_qualified(module_namespace, namespace_path, fn.name);
+                    if (!ctx.symbols.declare_symbol(fn.name, {fn.name, symb_t::FuncSymbol{}, fn.attributes})) {
+                        ctx.errors.add(stmt->loc, "Generic function redeclaration: " + fn.name);
+                        return;
                     }
+                    ctx.types.register_generic_func(name, def);
                 } else {
                     if (!ctx.symbols.declare(fn)) {
                         ctx.errors.add(stmt->loc, "Function redeclaration: " + fn.name);
@@ -1345,17 +1325,10 @@ void SemanticAnalyzer::collect_declarations(const std::vector<ast::Stmt*>& stmts
                     def.module_namespace = module_namespace;
                     def.module_namespace.insert(
                         def.module_namespace.end(), namespace_path.begin(), namespace_path.end());
-                    ctx.types.register_generic_struct(str.name, def);
-                    std::string qualified = generic_key(namespace_path, str.name);
-                    if (qualified != str.name) {
-                        ctx.types.register_generic_struct(qualified, def);
-                    }
-                    std::string full_q = full_qualified(module_namespace, namespace_path, str.name);
-                    if (full_q != qualified && full_q != str.name) {
-                        ctx.types.register_generic_struct(full_q, def);
-                    }
+                    for (auto& field : def.fields) field.type = canonicalize_struct_type(field.type);
+                    ctx.types.register_generic_struct(full_qualified(module_namespace, namespace_path, str.name), def);
                 } else {
-                    // Canonicalize AST field types before declare() so the
+                    // Qualify field types before recording the layout.
                     for (auto& value : const_cast<std::vector<ast::StructValue>&>(str.fields)) {
                         if (auto* field = std::get_if<ast::StructField>(&value)) {
                             field->type = canonicalize_struct_type(field->type);
@@ -1385,6 +1358,7 @@ void SemanticAnalyzer::collect_declarations(const std::vector<ast::Stmt*>& stmts
                                                       "::" + fn->name);
                         }
                     }
+                    ctx.symbols.get_current_namespace()->symbols.erase(str.name);
                     if (!ctx.symbols.declare(str)) {
                         ctx.errors.add(stmt->loc, "Struct redeclaration: " + str.name);
                         return;
@@ -1472,33 +1446,13 @@ void SemanticAnalyzer::collect_declarations(const std::vector<ast::Stmt*>& stmts
                     collect_declarations(ns.body->stmts);
                 }
             },
-            [&](const ast::DynamicStmt& d) {
-                // Register the @onbegin/@onend functions of each dynamic
-                // construct as module-level symbols, like other top-level
-                // functions.
-                if (!d.body) return;
-                for (const auto* s : d.body->stmts) {
-                    if (!s) continue;
-                    if (const auto* fn = std::get_if<ast::FuncStmt>(&s->kind)) {
-                        if (!ctx.symbols.declare(*fn)) {
-                            ctx.errors.add(s->loc, "Function redeclaration: " + fn->name);
-                        }
-                    }
-                }
+            [&](ast::VarDecl& var) {
+                var.type = canonicalize_struct_type(var.type);
+                if (!ctx.symbols.declare(var))
+                    ctx.errors.add(stmt->loc, "Variable already declared: " + var.name);
             },
-            [&](const ast::EnumDecl& enm) {
-                const ast::Type* enum_type = ctx.types.get_enum(
-                    full_qualified(module_namespace, namespace_path, enm.name)
-                );
-
-                if (!ctx.symbols.declare_enum(
-                        enm.name,
-                        enm.variants,
-                        enm.attributes,
-                        enum_type)) {
-                    ctx.errors.add(stmt->loc, "Enum redeclaration: " + enm.name);
-                    return;
-                }
+            [&](const ast::DynamicStmt& d) {
+                if (d.body) collect_declarations(d.body->stmts);
             },
             [&](const ast::ModuleDecl&) {},
             [&](const auto&) {}
@@ -1519,7 +1473,9 @@ void SemanticAnalyzer::analyze_stmt(ast::Stmt* stmt) {
         move_scope = ctx.symbols.scope_depth() + 1;
 
     std::visit(overloaded{
-        [&](ast::VarDecl& n) { analyze_var_decl(n, stmt->loc); },
+        [&](ast::VarDecl& n) {
+            if (current_function_return_type) analyze_var_decl(n, stmt->loc);
+        },
         [&](ast::StructDecl& n) { analyze_struct_decl(n, stmt->loc); },
         [&](const ast::EnumDecl& n) { analyze_enum_decl(n, stmt->loc); },
         [&](const ast::NamespaceStmt& n) { analyze_namespace_stmt(n); },
@@ -1534,7 +1490,9 @@ void SemanticAnalyzer::analyze_stmt(ast::Stmt* stmt) {
         [&](ast::SwitchStmt& n) { analyze_switch(n, stmt->loc); },
         [&](const ast::ModuleDecl&) {},
         [&](const ast::LoadStmt&) {},
-        [&](const ast::UsingStmt& n) { analyze_using(n, stmt->loc); },
+        [&](const ast::UsingStmt& n) {
+            if (current_function_return_type) analyze_using(n, stmt->loc);
+        },
         [&](const ast::RegionStmt& n) { analyze_region(n); },
         [&](ast::DynamicStmt& n){ analyze_dynamic_stmt(n, stmt->loc);},
         [&](const auto&) {
@@ -1734,11 +1692,12 @@ void SemanticAnalyzer::analyze_var_decl(ast::VarDecl& var, const SourceLocation&
         (has_init && !var.value) ||
         is_struct_container ||
         !initializer_ok;
-    if (!ctx.symbols.declare_symbol(var.name, symb_t::Symbol{
-        var.name,
-        symb_t::VarSymbol{resolved_type, var.is_mut, declared_initialized, {}, nullptr, var_may_be_null},
-        var.attributes
-    })) {
+    symb_t::VarSymbol binding{resolved_type, var.is_mut, declared_initialized, {}, nullptr, var_may_be_null};
+    if (!current_function_return_type) {
+        auto* sym = ctx.symbols.lookup_current_namespace(var.name);
+        if (!sym) return;
+        sym->data = std::move(binding);
+    } else if (!ctx.symbols.declare_symbol(var.name, {var.name, std::move(binding), var.attributes})) {
         ctx.errors.add(loc, "Variable already declared: " + var.name);
         return;
     }
@@ -2312,12 +2271,7 @@ void SemanticAnalyzer::analyze_dynamic_stmt(ast::DynamicStmt& d, const SourceLoc
     for (auto* s : d.body->stmts) {
         if (!s) continue;
 
-        if (auto* var = std::get_if<ast::VarDecl>(&s->kind)) {
-            // Buffer declarations inside the dynamic body are analyzed as
-            // module-level declarations (they become program globals via the
-            // DynamicStmt visitor in IRGenerator::collect_globals_in_stmts).
-            analyze_var_decl(*var, s->loc);
-        } else if (std::holds_alternative<ast::DynamicStmt>(s->kind)) {
+        if (std::holds_alternative<ast::DynamicStmt>(s->kind)) {
             ctx.errors.add(s->loc, "Nested dynamic constructs are not allowed");
         } else if (auto* func = std::get_if<ast::FuncStmt>(&s->kind)) {
             analyze_func(*func, s->loc);
@@ -2361,20 +2315,7 @@ void SemanticAnalyzer::analyze_using(const ast::UsingStmt& us, const SourceLocat
         return;
     }
 
-    for (const auto& [name, sym] : ns->symbols) {
-        ctx.symbols.declare_symbol(name, *sym, true);
-    }
-
-    // Copy generic function definitions from the imported namespace
-    std::string ns_prefix = support::join_namespace(us.path) + "::";
-    for (const auto& [key, def] : ctx.types.get_all_generic_funcs()) {
-        if (key.starts_with(ns_prefix) && key.size() > ns_prefix.size()) {
-            std::string short_name = key.substr(ns_prefix.size());
-            if (!ctx.types.get_generic_func(short_name)) {
-                ctx.types.register_generic_func(short_name, def);
-            }
-        }
-    }
+    ctx.symbols.import_namespace(ns);
 }
 
 void SemanticAnalyzer::check_visibility(const symb_t::Symbol& sym, const std::string& context, const SourceLocation& loc) {
@@ -2382,6 +2323,11 @@ void SemanticAnalyzer::check_visibility(const symb_t::Symbol& sym, const std::st
 }
 
 void SemanticAnalyzer::check_visibility(const symb_t::Symbol& sym, const std::vector<ast::Attribute>& attrs, const std::string& context, const SourceLocation& loc) {
+    // Archive globals have object-local labels, so direct access needs source codegen.
+    if (ctx.use_static_std && sym.qualified_name.starts_with("std::") &&
+        std::holds_alternative<symb_t::VarSymbol>(sym.data) &&
+        (module_namespace.empty() || module_namespace.front() != "std"))
+        ctx.use_static_std = false;
     if (has_attr(attrs, "private") && sym.owning_module != module_namespace) {
         ctx.errors.add(loc, "Cannot access private symbol '" + sym.name + "' from " + context);
         return;
@@ -2653,6 +2599,14 @@ void SemanticAnalyzer::instantiate_generic_methods(
         return canonicalize_struct_type(ctx.types.substitute_type(type, subst));
     };
 
+    const auto saved_module = module_namespace;
+    auto* saved_ns = ctx.symbols.get_current_namespace();
+    if (const auto* type = ctx.symbols.lookup(struct_name)) {
+        module_namespace = type->owning_module;
+        ctx.symbols.set_current_module_ns(module_namespace);
+    }
+    ctx.symbols.set_current_namespace(ctx.symbols.create_namespace_path(def->module_namespace));
+
     std::vector<ast::FuncStmt> concrete_methods;
     for (const auto& method : def->methods) {
         // Generic methods (with their own type params) are not supported.
@@ -2728,10 +2682,7 @@ void SemanticAnalyzer::instantiate_generic_methods(
         if (cf.body) {
             auto* prev_subst = current_type_subst;
             current_type_subst = &subst;
-            auto* saved_ns = ctx.symbols.get_current_namespace();
-            ctx.symbols.set_current_namespace(ctx.symbols.create_namespace_path(def->module_namespace));
             analyze_func(cf);
-            ctx.symbols.set_current_namespace(saved_ns);
             current_type_subst = prev_subst;
         }
 
@@ -2741,6 +2692,9 @@ void SemanticAnalyzer::instantiate_generic_methods(
             subst
         });
     }
+    ctx.symbols.set_current_namespace(saved_ns);
+    module_namespace = saved_module;
+    ctx.symbols.set_current_module_ns(module_namespace);
 }
 
 
@@ -3383,11 +3337,11 @@ const ast::Type* SemanticAnalyzer::analyze_call(const ast::CallExpr& call,
     }
 
     std::string func_name = path.back();
-    std::string qualified_func_name = support::join_namespace(path);
-
-    // Check if this is a generic function call
+    auto* sym = resolve_qualified(ctx.symbols, path);
+    const auto qualified_func_name = sym ? sym->qualified_name : std::string();
     const auto* generic_def = ctx.types.get_generic_func(qualified_func_name);
     if (generic_def) {
+        check_visibility(*sym, qualified_func_name, loc);
         // Resolve the type arguments for the call. Explicit type args are
         // resolved through the enclosing generic function's own substitution
         // (e.g. calling opt_none<T> inside a body instantiated as
@@ -3521,7 +3475,7 @@ const ast::Type* SemanticAnalyzer::analyze_call(const ast::CallExpr& call,
             concrete_ov.is_entry = false;
             concrete_ov.attributes = generic_def->attributes;
 
-            ctx.symbols.declare_symbol(mangled, symb_t::Symbol{
+            ctx.symbols.declare_symbol_in_namespace({}, mangled, symb_t::Symbol{
                 mangled,
                 symb_t::FuncSymbol{{std::move(concrete_ov)}},
                 {}
@@ -3562,7 +3516,12 @@ const ast::Type* SemanticAnalyzer::analyze_call(const ast::CallExpr& call,
                 current_type_subst = &subst;
                 auto* saved_ns = ctx.symbols.get_current_namespace();
                 ctx.symbols.set_current_namespace(ctx.symbols.create_namespace_path(func_module_ns));
+                const auto saved_module = module_namespace;
+                module_namespace = sym->owning_module;
+                ctx.symbols.set_current_module_ns(module_namespace);
                 analyze_func(concrete_fn_stmt);
+                module_namespace = saved_module;
+                ctx.symbols.set_current_module_ns(module_namespace);
                 ctx.symbols.set_current_namespace(saved_ns);
                 current_type_subst = prev_subst;
             }
@@ -3622,7 +3581,6 @@ const ast::Type* SemanticAnalyzer::analyze_call(const ast::CallExpr& call,
     }
 
     // Non-generic function lookup
-    auto* sym = resolve_qualified(ctx.symbols, path);
     if (!sym) {
         // Inside a method body a bare call with no matching symbol may be a
         // call to a sibling method of the current struct (implicit receiver).
@@ -3761,7 +3719,7 @@ const ast::Type* SemanticAnalyzer::analyze_struct_init(const ast::StructInitExpr
                     }
                     resolved_args.push_back(canonicalize_struct_type(resolved));
                 }
-                struct_type = ctx.types.get_generic_instantiation(var->name, resolved_args);
+                struct_type = ctx.types.get_deferred_generic(var->name, resolved_args);
             }
             if (!struct_type) {
                 struct_type = ctx.types.get_struct(var->name);

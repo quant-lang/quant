@@ -1,0 +1,9 @@
+// expect: 42 1
+load "std::io";
+load "modules::shadow";
+using lib_shadow;
+i32 value() { return 42; }
+void main() {
+    std::io::println(value() as str);
+    std::io::println(lib_shadow::value() as str);
+}

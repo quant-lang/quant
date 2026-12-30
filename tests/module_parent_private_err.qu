@@ -1,0 +1,4 @@
+// error: Cannot access private symbol 'secret'
+load "modules::tree";
+load "modules::fail::parent_private";
+void main() {}

@@ -1,0 +1,4 @@
+// error: Cannot access private symbol 'internal'
+load "modules::generic";
+using generics;
+void main() { i32 x = generics::internal<i32>(2); }

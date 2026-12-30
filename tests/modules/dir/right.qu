@@ -1,0 +1,3 @@
+module "modules::dir";
+
+@public i32 choose() { return 30; }

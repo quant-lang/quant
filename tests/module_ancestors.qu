@@ -1,0 +1,10 @@
+// expect: 42 69 103 43
+load "std::io";
+load "modules::tree::child::detail";
+load "modules::tree";
+void main() {
+    std::io::println(modules::tree::child::from_parent() as str);
+    std::io::println(modules::tree::child::detail::report() as str);
+    std::io::println(modules::tree::child::detail::qualified() as str);
+    std::io::println(modules::tree::tools::add(42) as str);
+}

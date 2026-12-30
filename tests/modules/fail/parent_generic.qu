@@ -1,0 +1,3 @@
+module "generics::other";
+
+i32 run() { return internal<i32>(5); }

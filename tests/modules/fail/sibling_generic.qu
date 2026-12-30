@@ -1,0 +1,3 @@
+module "something";
+
+i32 run() { return identity<i32>(5); }

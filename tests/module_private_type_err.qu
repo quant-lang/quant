@@ -1,0 +1,4 @@
+// error: Cannot access private symbol 'Secret'
+load "modules::generic";
+using generics;
+void main() { generics::Secret s = {0}; }

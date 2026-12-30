@@ -1,0 +1,3 @@
+module "std::extra";
+
+i32 answer() { return 42; }

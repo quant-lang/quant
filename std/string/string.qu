@@ -37,6 +37,7 @@ module "std::string";
 
 load "std::heap";
 load "std::types";
+using std::types;
 
 struct string {
     mut *char data;

@@ -1,0 +1,8 @@
+module "closed";
+
+@private i32 bonus() { return 2; }
+struct Crate<T> {
+    @private T item;
+    @private T peek() { return item; }
+    T read() { return item + bonus(); }
+}

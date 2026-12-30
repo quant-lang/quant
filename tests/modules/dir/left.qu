@@ -1,0 +1,5 @@
+module "modules::dir";
+
+@private i32 private_part() { return 12; }
+@private i32 choose(i32 n) { return n; }
+i32 answer() { return choose() + private_part(); }

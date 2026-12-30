@@ -1,0 +1,13 @@
+// expect: first second 2 23 42 10 end-second end-first
+load "std::io";
+load "modules::pack";
+load "modules::pack";
+load "./modules/pack/b";
+using modules::pack;
+
+void main() {
+    std::io::println(modules::pack::counter as str);
+    std::io::println(second as str);
+    std::io::println(visible() as str);
+    std::io::println(restored() as str);
+}

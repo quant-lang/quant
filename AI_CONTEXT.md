@@ -385,42 +385,53 @@ T identity<T>(T x) { return x; }
 
 ## 11. Modules
 
-### Loading
+### Loading and declarations
 
-```
+```qu
 load "std::io";
-```
-
-- Module path uses `::` as separator: `"std::io"`.
-- The module file must be named after the last path segment: `io.qu` in `std/io/`.
-
-### Namespace access
-
-```
-std::io::print("hello");
-```
-
-- All symbols are accessed fully qualified unless imported.
-
-### using
-
-```
-load "std::io";
+load "left";
+load "right";
 using std::io;
 
-print("hello");  // instead of std::io::print
+void main() { println(a::first() as str); }
 ```
 
-- Imports all symbols from a namespace into the current scope.
-- Visibility (`@public`/`@private`) is still enforced at the use-site.
+- `left.qu` and `right.qu` may both declare `module "a";`. They share
+  declarations and private access. Use the declared name for qualified
+  access. See `tests/module_cross_left.qu` and `tests/module_cross_right.qu`.
+- A named load of `a::b` selects `a/b.qu` and matching direct parts in
+  `a/b/*.qu` at the first matching root. A differently named primary
+  selects only that file. An explicit `./part` or `../part` is relative
+  to its importer. No implicit parent or recursive directory loads occur.
+- Target-specific embedded stdlib overrides precede shared embedded sources
+  and disk overrides. Disk roots are the importing directory, entry
+  directory, compiler root and working directory in order.
+- `ModuleManager` deduplicates canonical disk paths and embedded keys.
+  Each `SourceUnit` keeps its own path, AST and load edges. The merged
+  module AST follows sorted unit keys. Intra-module loads include more
+  parts. Inter-module cycles are errors.
+- The pipeline lowers attributes once, collects names and signatures,
+  checks globals, then analyzes bodies across the graph. Matching ordinary
+  prototypes and definitions work in either order. Duplicate bodies,
+  conflicting return types and inconsistent visibility are errors.
+- Startup visits dependencies first, then units by key and declarations
+  in source order. Reads in runtime initializers must respect this order.
+  Dynamic hooks run once, with reverse shutdown on normal entry return.
 
-### module declaration
+### Lookup and visibility
 
-```
-module "std::io";
-```
+Local declarations precede the current namespace and its parents. For
+`a::child::detail`, a loaded `a::child` precedes `a`. Only the nearest
+scope containing a name supplies overloads. Children and siblings require
+qualification or an explicit import. `using` refers to live namespace
+symbols after direct lookup, innermost scope first and in import order.
+Module imports span its files. Block imports end with the block. Imports
+are not transitive.
 
-- Declares the module name in the source file. Must match the load path.
+`@private` restricts access to the declaring logical module, including
+through `using` and generic instantiations. Submodules have no exception.
+`@hide` defaults end at `@unhide` or the file boundary. Explicit visibility
+overrides the default. See `docs/lang.md` under Modules.
 
 ### extern
 

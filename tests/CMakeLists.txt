@@ -6,3 +6,7 @@ foreach(check errors opt comptime)
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         ENVIRONMENT "QU=$<TARGET_FILE:qu>")
 endforeach()
+
+add_test(NAME quant_module_paths
+    COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check_module_paths.py
+            $<TARGET_FILE:qud>)

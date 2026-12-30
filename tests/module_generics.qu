@@ -1,0 +1,11 @@
+// expect: 42 31 30
+load "std::io";
+load "modules::generic_part";
+load "modules::generic";
+using generics;
+void main() {
+    Box<i32> b = {identity(31)};
+    std::io::println(generics::check() as str);
+    std::io::println(b.v as str);
+    std::io::println(generics::identity<i32>(30) as str);
+}

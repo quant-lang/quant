@@ -1,0 +1,10 @@
+module "modules::tree::child";
+
+i32 tag() { return 8; }
+i32 pick(i32 n) { return n + 2; }
+i32 pick() { return 9; }
+i32 from_parent() {
+    Parent x = {parent_value()};
+    if (Flag::ON == Flag::OFF) { return 0; }
+    return identity<i32>(x.n);
+}

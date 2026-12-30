@@ -1,0 +1,4 @@
+// error: Cannot access private symbol
+load "modules::pack";
+using modules::pack;
+i32 main() { return hidden(); }

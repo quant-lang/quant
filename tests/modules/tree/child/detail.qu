@@ -1,0 +1,8 @@
+module "modules::tree::child::detail";
+
+i32 report() {
+    return parent_value() + base + tag() + pick() + pick(1);
+}
+i32 qualified() {
+    return modules::tree::tag() + modules::tree::pick(1, 2);
+}

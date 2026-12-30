@@ -31,35 +31,15 @@ std::vector<std::string> module_namespace_from_path(const fs::path& path, const 
     return out;
 }
 
-std::vector<std::string> collect_imports(const std::vector<ast::Stmt*>& ast) {
-    std::vector<std::string> ret;
-    for (auto* stmt : ast) {
-        if (!stmt) continue;
-        if (auto* load = std::get_if<ast::LoadStmt>(&stmt->kind)) {
-            ret.push_back(load->module);
-        }
+bool declares_module(CompilerContext& ctx, const std::string& source, const std::string& name) {
+    lx::Lexer lexer(source, ctx);
+    for (;;) {
+        const auto token = lexer.next_token();
+        if (token.type == TOKEN_EOF || token.type == TOKEN_ILLEGAL) return false;
+        if (token.type == TOKEN_MODULE) return lexer.next_token().text == name;
     }
-    return ret;
 }
 
-// Convert module name like "std::io" to a relative path "std/io.qu"
-fs::path module_name_to_path(const std::string& name) {
-    fs::path p;
-    size_t start = 0;
-    while (true) {
-        size_t sep = name.find("::", start);
-        if (sep == std::string::npos) {
-            p /= name.substr(start);
-            break;
-        }
-        p /= name.substr(start, sep - start);
-        start = sep + 2;
-    }
-    p += ".qu";
-    return p;
-}
-
-// Same as module_name_to_path but always uses forward slashes (embedded table keys).
 std::string module_name_to_rel_path(const std::string& name) {
     std::string out;
     size_t start = 0;
@@ -73,8 +53,25 @@ std::string module_name_to_rel_path(const std::string& name) {
         out += '/';
         start = sep + 2;
     }
-    out += ".qu";
     return out;
+}
+
+bool valid_load_path(const std::string& name) {
+    const auto path = module_name_to_rel_path(name);
+    if (path.empty() || path.front() == '/' || path.back() == '/' ||
+        path.find(':') != std::string::npos || path.find("//") != std::string::npos) return false;
+    const fs::path rel(path);
+    if (rel.filename() == "." || rel.filename() == "..") return false;
+    if (name.starts_with("./") || name.starts_with("../")) return true;
+    return std::find(rel.begin(), rel.end(), "..") == rel.end();
+}
+
+void check_search_root(const fs::path& path, const fs::path& root) {
+    if (root.empty()) return;
+    const auto rel = fs::relative(path, root);
+    if (rel.empty() || *rel.begin() == "..")
+        throw fs::filesystem_error("Module outside search root", path, root,
+                                   std::make_error_code(std::errc::invalid_argument));
 }
 
 } // namespace
@@ -105,7 +102,7 @@ Module* ModuleManager::load_module(const fs::path& path) {
 }
 
 Module* ModuleManager::load_source(const std::string& name, const std::string& source, const fs::path& disk_path) {
-    std::string file_key = name;
+    std::string file_key = disk_path.empty() ? name : fs::weakly_canonical(disk_path).string();
     if (auto it = loaded_files.find(file_key); it != loaded_files.end()) {
         return it->second;
     }
@@ -133,31 +130,23 @@ Module* ModuleManager::load_embedded_module(const std::string& imp) {
 
     const std::string rest = imp.rfind("std::", 0) == 0 ? imp.substr(5) : imp;
 
-    // Candidate embedded paths, most specific first: platform overrides,
-    // then the shared std/ tree. Each is either a primary file or a directory.
-    std::vector<std::pair<std::string, bool>> candidates;
-    const std::string override_root(ctx.target->stdlib_root());
-    if (!override_root.empty()) {
-        candidates.emplace_back(override_root + "/" + module_name_to_rel_path(rest), false);
-        candidates.emplace_back(override_root + "/" + rest, true);
-    }
-    candidates.emplace_back("std/" + module_name_to_rel_path(rest), false);
-    candidates.emplace_back("std/" + rest, true);
-
-    for (const auto& [prefix, is_dir] : candidates) {
-        Module* found = nullptr;
+    const fs::path rel = module_name_to_rel_path(rest) + ".qu";
+    for (const std::string& root : {std::string(ctx.target->stdlib_root()), std::string("std")}) {
+        if (root.empty()) continue;
+        const auto primary = (root / rel).generic_string();
+        const auto dir = (root / rel.parent_path() / rel.stem()).generic_string();
+        std::vector<std::pair<std::string, const std::string*>> keys;
         for (const auto& [key, src] : table) {
-            const bool matches = is_dir
-                ? key.rfind(prefix + "/", 0) == 0
-                : key == prefix;
-            if (!matches) continue;
-
-            // Primary file: use it unconditionally (module name checked on load).
-            if (!is_dir) return load_embedded_file(key, src);
-
-            // Directory: load all files and keep the one declaring this module.
-            auto* m = load_embedded_file(key, src);
-            if (m->name == imp) found = m;
+            if (key == primary || (fs::path(key).parent_path().generic_string() == dir &&
+                                    declares_module(ctx, src, imp)))
+                keys.emplace_back(key, &src);
+        }
+        if (keys.empty()) continue;
+        std::sort(keys.begin(), keys.end());
+        Module* found = nullptr;
+        for (const auto& [key, src] : keys) {
+            auto* module = load_embedded_file(key, *src);
+            if (module && module->name == imp) found = module;
         }
         if (found) return found;
     }
@@ -186,44 +175,37 @@ Module* ModuleManager::build_module(const std::string& file_key,
     ctx.srcloc.line = 1;
     ctx.srcloc.column = 1;
 
-    ctx.errors.add_source(file_key, SourceFile{lines});
+    ctx.errors.add_source(display_path, SourceFile{std::move(lines)});
 
     size_t parse_errors_before = ctx.errors.parse_errors();
     lx::Lexer lex(std::string(source), ctx);
     ps::Parser parser(lex, ctx);
     auto ast = parser.parse();
     bool file_had_parse_errors = ctx.errors.parse_errors() > parse_errors_before;
-    auto imports = collect_imports(ast);
 
     // Extract module name from declaration (or fallback to path)
     std::string module_name;
     std::vector<std::string> namespace_path;
     std::vector<ast::Attribute> mod_attrs;
 
-    auto* mod_decl = [&]() -> ast::ModuleDecl* {
-        for (auto* stmt : ast) {
-            if (!stmt) continue;
-            if (auto* d = std::get_if<ast::ModuleDecl>(&stmt->kind)) {
-                return d;
-            }
+    ast::ModuleDecl* mod_decl = nullptr;
+    for (auto* stmt : ast) {
+        if (!stmt) continue;
+        if (auto* decl = std::get_if<ast::ModuleDecl>(&stmt->kind)) {
+            if (mod_decl) ctx.errors.add(stmt->loc, "Multiple module declarations in one source file");
+            else mod_decl = decl;
         }
-        return nullptr;
-    }();
+    }
 
     if (mod_decl) {
         module_name = mod_decl->name;
-        mod_attrs = std::move(mod_decl->attributes);
+        mod_attrs = mod_decl->attributes;
 
-        // Split "std::io" -> ["std", "io"]
-        size_t start = 0;
-        while (true) {
-            size_t sep = module_name.find("::", start);
-            if (sep == std::string::npos) {
-                namespace_path.push_back(module_name.substr(start));
-                break;
-            }
-            namespace_path.push_back(module_name.substr(start, sep - start));
-            start = sep + 2;
+        namespace_path = support::split_path(module_name);
+        if (module_name.empty() || support::join_namespace(namespace_path) != module_name ||
+            std::find(namespace_path.begin(), namespace_path.end(), "") != namespace_path.end()) {
+            ctx.errors.add("Invalid module name in " + display_path);
+            return nullptr;
         }
     } else if (!disk_path.empty()) {
         namespace_path = module_namespace_from_path(disk_path, ctx.root_path);
@@ -233,35 +215,21 @@ Module* ModuleManager::build_module(const std::string& file_key,
         return nullptr;
     }
 
-    // Find or create module by name
-    Module* mod = nullptr;
-    auto mod_it = modules.find(module_name);
-
-    if (mod_it != modules.end()) {
-        mod = mod_it->second;
-        // Merge AST
-        mod->ast.insert(mod->ast.end(), ast.begin(), ast.end());
-        if (!disk_path.empty()) mod->file_paths.push_back(disk_path);
-        // Merge imports (dedup)
-        for (const auto& imp : imports) {
-            if (std::find(mod->imports.begin(), mod->imports.end(), imp) == mod->imports.end()) {
-                mod->imports.push_back(imp);
-            }
-        }
-    } else {
+    auto*& mod = modules[module_name];
+    if (!mod) {
         mod = memory::make_default<Module>(ctx.module_arena);
         mod->name = module_name;
         mod->namespace_path = namespace_path;
-        mod->path = disk_path;
-        mod->file_paths = disk_path.empty() ? std::vector<fs::path>{} : std::vector<fs::path>{ disk_path };
-        mod->ast = std::move(ast);
-        mod->imports = std::move(imports);
-        mod->attributes = std::move(mod_attrs);
         mod->ns = ctx.symbols.create_namespace_path(namespace_path);
-        modules.emplace(module_name, mod);
+        mod->ns->module = true;
     }
-
-    mod->source_files[file_key] = SourceFile{lines};
+    auto* unit = memory::make_default<SourceUnit>(ctx.module_arena);
+    unit->key = file_key;
+    unit->path = disk_path;
+    unit->ast = std::move(ast);
+    mod->units.push_back(unit);
+    pending.push_back(unit);
+    mod->attributes.insert(mod->attributes.end(), mod_attrs.begin(), mod_attrs.end());
     mod->had_parse_errors = mod->had_parse_errors || file_had_parse_errors;
 
     loaded_files.emplace(file_key, mod);
@@ -279,15 +247,13 @@ void ModuleManager::topo_sort() {
 
         if (visited.find(mod) != visited.end()) return;
 
-        if (stack.find(mod) != stack.end()) {
-            ctx.errors.add("cyclic dependency detected at module: " + mod->name);
-            return;
-        }
-
         stack.insert(mod);
-
-        for (Module* dep : mod->dependencies) {
-            dfs(dep);
+        for (const auto& dep : mod->dependencies) {
+            if (stack.contains(dep.module)) {
+                ctx.errors.add(dep.load->loc, "cyclic dependency detected: " + mod->name + " loads " + dep.module->name);
+                continue;
+            }
+            dfs(dep.module);
         }
 
         stack.erase(mod);
@@ -310,114 +276,106 @@ void ModuleManager::topo_sort() {
 
 }
 
-void ModuleManager::build_graph(Module* entry) {
-    if (!entry) {
-        ctx.errors.add("entry module is null");
-        return;
+Module* ModuleManager::load_directory(const fs::path& dir, const std::string& name,
+                                      Module* primary, const fs::path& root) {
+    if (!fs::is_directory(dir)) return primary;
+    check_search_root(dir, root);
+    std::vector<fs::path> paths;
+    for (const auto& file : fs::directory_iterator(dir)) {
+        if (file.path().extension() == ".qu" && file.is_regular_file())
+            paths.push_back(fs::weakly_canonical(file.path()));
+    }
+    std::sort(paths.begin(), paths.end());
+    for (const auto& path : paths) {
+        check_search_root(path, root);
+        const auto key = path.string();
+        if (auto it = loaded_files.find(key); it != loaded_files.end()) {
+            if (it->second->name == name) primary = it->second;
+            continue;
+        }
+        const auto src = utils::io::read_file(path);
+        if (declares_module(ctx, src, name))
+            primary = build_module(key, key, src, path);
+    }
+    return primary;
+}
+
+Module* ModuleManager::resolve_load(const std::string& name, const fs::path& source) {
+    const bool standard = name.starts_with("std::");
+    if (standard) {
+        if (auto* m = load_embedded_module(name)) return m;
     }
 
-    std::unordered_set<Module*> visited;
+    const bool relative = name.starts_with("./") || name.starts_with("../");
+    auto search = [&](const fs::path& base, const fs::path& rel) -> Module* {
+        if (base.empty()) return nullptr;
+        const auto file = base / rel;
+        const auto dir = file.parent_path() / file.stem();
+        Module* primary = nullptr;
+        if (fs::is_regular_file(file)) {
+            if (!relative) check_search_root(file, base);
+            primary = load_module(file);
+            if (primary && primary->name != name) return primary;
+        }
+        if (relative) return primary;
+        return load_directory(dir, name, primary, base);
+    };
+    const auto override_root = ctx.target->stdlib_root();
+    if (standard && !override_root.empty()) {
+        if (auto* m = search(ctx.root_path / override_root, module_name_to_rel_path(name.substr(5)) + ".qu")) return m;
+    }
 
-    std::function<void(Module*)> dfs = [&](Module* mod) {
-        if (!mod) return;
-        if (visited.find(mod) != visited.end()) return;
-        visited.insert(mod);
+    const auto rel = module_name_to_rel_path(name) + ".qu";
+    std::vector<fs::path> bases;
+    if (!source.empty()) bases.push_back(source.parent_path());
+    if (!relative) {
+        bases.push_back(entry_dir);
+        bases.push_back(ctx.root_path);
+        bases.push_back(fs::current_path());
+    }
+    for (const auto& base : bases) {
+        if (auto* m = search(base, rel)) return m;
+    }
+    return nullptr;
+}
 
-        for (const auto& imp : mod->imports) {
-            Module* dep = nullptr;
-
-            // 1. The standard library is embedded into the compiler binary.
-            if (imp.rfind("std::", 0) == 0) {
-                dep = load_embedded_module(imp);
-            }
-
-            // 2. Filesystem fallback (user modules, dev std overrides).
-            if (!dep) {
-                const auto override_root = ctx.target->stdlib_root();
-                if (!override_root.empty() && imp.rfind("std::", 0) == 0) {
-                    fs::path rest = module_name_to_path(imp.substr(5));
-                    fs::path root = ctx.root_path / override_root;
-                    fs::path primary = root / rest;
-                    fs::path dir = root / rest.parent_path() / rest.stem();
-
-                    if (fs::exists(primary)) {
-                        dep = load_module(primary);
-                    } else if (fs::exists(dir) && fs::is_directory(dir)) {
-                        for (const auto& dirent : fs::directory_iterator(dir)) {
-                            if (dirent.path().extension() != ".qu") continue;
-                            auto* m = load_module(dirent.path());
-                            if (m->name == imp) dep = m;
-                        }
-                    }
-                }
-                // Pure-Quant std modules without a target override (e.g.
-                // std::string, std::vector) fall back to the shared std/ tree.
-                if (dep == nullptr) {
-                    // Try loading as module name (e.g. "std::io")
-                    fs::path mod_rel = module_name_to_path(imp);     // e.g. "std/io.qu"
-                    fs::path mod_dir_rel = mod_rel.parent_path() / mod_rel.stem(); // e.g. "std/io"
-
-                    std::vector<fs::path> bases;
-                    if (!mod->path.empty()) bases.push_back(mod->path.parent_path());
-                    bases.push_back(entry_dir);
-                    bases.push_back(ctx.root_path);
-                    // User modules are usually imported relative to the
-                    // project root the compiler is invoked from
-                    // (e.g. `load "tests::lib"`).
-                    std::error_code cwd_ec;
-                    auto cwd = fs::current_path(cwd_ec);
-                    if (!cwd_ec) bases.push_back(cwd);
-
-                    for (const auto& base : bases) {
-                        fs::path primary = base / mod_rel;      // "base/std/io.qu"
-                        fs::path dir = base / mod_dir_rel;      // "base/std/io/"
-
-                        // 1. Primary file
-                        if (fs::exists(primary)) {
-                            dep = load_module(primary);
-                        }
-
-                        // 2. Module directory - scan for additional .qu files
-                        if (fs::exists(dir) && fs::is_directory(dir)) {
-                            for (const auto& dirent : fs::directory_iterator(dir)) {
-                                if (dirent.path().extension() != ".qu") continue;
-                                auto* m = load_module(dirent.path());
-                                if (m->name == imp) dep = m;
-                            }
-                        }
-
-                        if (dep) break;
-                    }
-                }
-            }
-
-            if (!dep) {
-                ctx.errors.add("Unknown imported module: " + imp);
+void ModuleManager::build_graph(Module* entry) {
+    if (!entry) return;
+    // Loading a part can append more units, including parts of its own module.
+    for (size_t i = 0; i < pending.size(); ++i) {
+        auto* unit = pending[i];
+        for (const auto* stmt : unit->ast) {
+            if (!stmt) continue;
+            const auto* load = std::get_if<ast::LoadStmt>(&stmt->kind);
+            if (!load) continue;
+            auto name = load->module;
+            std::replace(name.begin(), name.end(), '\\', '/');
+            if (!valid_load_path(name)) {
+                ctx.errors.add(stmt->loc, "Invalid module path: " + name);
                 continue;
             }
-
-            mod->dependencies.push_back(dep);
-            dfs(dep);
+            try {
+                auto* dep = resolve_load(name, unit->path);
+                if (!dep) ctx.errors.add(stmt->loc, "Unknown imported module: " + name);
+                else unit->dependencies.push_back({dep, stmt});
+            } catch (const fs::filesystem_error& e) {
+                ctx.errors.add(stmt->loc, "Cannot load " + name + ": " + e.what());
+            }
         }
-    };
-
-    // Resolve the dependency graph for every loaded module. The entry module
-    // is normally the only root, but modules loaded directly (e.g. the
-    // embedded std::format runtime) are not reachable from it and still need
-    // their own imports resolved. Snapshot the map first since dfs() loads new
-    // modules while we iterate.
-    std::vector<Module*> roots;
-    roots.reserve(modules.size());
-    for (auto& [_, mod] : modules) {
-        if (mod) roots.push_back(mod);
-    }
-    std::sort(roots.begin(), roots.end(),
-        [](Module* a, Module* b) { return a->name < b->name; });
-
-    for (Module* mod : roots) {
-        dfs(mod);
     }
 
+    for (auto& [name, mod] : modules) {
+        std::sort(mod->units.begin(), mod->units.end(), [](const auto* a, const auto* b) {
+            return a->key < b->key;
+        });
+        std::unordered_set<Module*> seen;
+        for (const auto* unit : mod->units) {
+            mod->ast.insert(mod->ast.end(), unit->ast.begin(), unit->ast.end());
+            for (const auto& dep : unit->dependencies) {
+                if (dep.module != mod && seen.insert(dep.module).second) mod->dependencies.push_back(dep);
+            }
+        }
+    }
     topo_sort();
 }
 

@@ -1,0 +1,3 @@
+module "modules::tree::child::more";
+
+i32 run() { return pick(1, 2); }

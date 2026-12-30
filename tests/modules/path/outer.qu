@@ -1,0 +1,6 @@
+module "outer";
+
+load "modules::pick";
+load "../near";
+
+i32 answer() { return selected::which() + near::add(); }

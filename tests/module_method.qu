@@ -1,0 +1,8 @@
+// expect: 42
+load "std::io";
+load "modules::closed";
+using closed;
+void main() {
+    Crate<i32> c = {40};
+    std::io::println(c.read() as str);
+}

@@ -1,0 +1,3 @@
+module "dup";
+
+@private i32 f();

@@ -1,0 +1,3 @@
+// error: Cannot access private symbol 'hidden'
+load "modules::header";
+i32 main() { return header::hidden(); }

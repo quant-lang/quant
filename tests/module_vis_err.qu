@@ -1,0 +1,4 @@
+// error: Function redeclaration: f
+load "modules::fail::dup1";
+load "modules::fail::vis";
+void main() {}

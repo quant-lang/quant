@@ -1,0 +1,7 @@
+// error: Undefined function: value
+load "modules::shadow";
+i32 local() {
+    using lib_shadow;
+    return value();
+}
+i32 main() { return value(); }

@@ -1,0 +1,4 @@
+// error: Undefined function: identity
+load "modules::generic";
+load "modules::fail::sibling_generic";
+void main() {}

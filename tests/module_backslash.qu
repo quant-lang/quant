@@ -1,0 +1,4 @@
+// expect: 1
+load "std::io";
+load ".\modules\shadow";
+void main() { std::io::println(lib_shadow::value() as str); }

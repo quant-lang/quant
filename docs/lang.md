@@ -705,18 +705,87 @@ Generic functions are compiled separately for each type you actually use. For ex
 
 ## Modules
 
-Use `load` to import a module:
+### Files and logical modules
+
+A source unit is one file. Its optional `module` declaration names the logical
+module that owns its declarations. A disk file without a declaration keeps
+its path-derived namespace. A file can have at most one module declaration.
+
+For example, these three files form one program.
 
 ```qu
-load "std::io";
+// left.qu
+module "a";
+i32 first() { return second(); }
+@private i32 twice(i32 x) { return x * 2; }
 ```
-
-Functions in other files are accessed via namespace:
 
 ```qu
-std::io::print("hello");
-std::io::exit(0);
+// right.qu
+module "a";
+i32 second() { return twice(21); }
 ```
+
+```qu
+// main.qu
+load "right";
+load "left";
+i32 main() { return a::first(); }
+```
+
+Both files contribute to `a`. Either load order works. Their functions,
+overloads, structs, enums, generic declarations and globals share the same
+namespace. A matching ordinary function prototype can precede or follow
+its definition. Two bodies for one signature, incompatible return types
+and inconsistent visibility are errors. Generic functions require a
+single declaration with a body for instantiation.
+
+### Source selection
+
+Compilation starts with the entry file and follows top-level `load`
+statements. The target may also supply the formatting runtime. Declaring a
+module does not load other files or its ancestors.
+
+- `load "a::b";` looks for `a/b.qu` and direct `.qu` files in `a/b/` that
+  declare `module "a::b";`. There is no recursive search. If the primary
+  file declares a different module, the load selects only that file. Use
+  its declared name to access its symbols. No alias is created.
+- The first matching root wins. For `std::`, the target's embedded override
+  precedes shared embedded sources, then the target's disk override.
+  Ordinary disk lookup starts beside the file containing the load, then
+  tries the entry directory, compiler root and working directory.
+- Use `load "./part";` or `load "../util";` to select one file relative to
+  the importing file. Omit the `.qu` suffix. Both slash styles work.
+  Absolute paths are rejected. Named loads may not traverse outside the
+  selected root through `..` or symlinks.
+- Canonical disk paths and embedded source keys identify units. Repeated
+  loads of one unit have no additional effect. A load between parts of
+  one module adds the source without creating a dependency on itself.
+  Cycles between distinct modules are errors at the closing load.
+
+### Name lookup and initialization
+
+After local declarations, unqualified lookup searches the current namespace
+and its parents, then explicit imports. In `a::child::detail`, declarations
+from `a::child` precede those from `a` when these modules are loaded. The
+first scope containing the name supplies the entire overload set. A
+private declaration or a failed overload match does not cause a retry in
+another scope. Use a qualified path such as `a::first()` to select a
+specific declaration. Parents and siblings do not implicitly import
+children.
+
+Visibility belongs to the declaring logical module. Its files share private
+declarations. A child is a different module. `@hide` and `@unhide` set
+defaults within a source file. Each new file starts public. Explicit
+`@private` and `@public` take precedence.
+
+Declarations are collected before function bodies. Startup follows the
+dependency graph, visiting roots in name order and dependencies in load
+order. Within a module, units are sorted by canonical key, then statements
+run in source order. Global initializers and dynamic hooks run once.
+Runtime initializers must only depend on values initialized earlier.
+Lookup in a parent does not add a startup dependency. Shutdown runs in
+reverse order on normal return from the entry function.
 
 `extern` declares a function implemented outside of Quant (system calls, native runtime, or another module):
 
@@ -734,7 +803,7 @@ The standard library (`std::io`, `std::heap`, `std::arena`, `std::string`, ...) 
 
 ### `using`
 
-Imports all symbols from a namespace into the current scope:
+Use `using` to make names from a loaded namespace available without a prefix.
 
 ```qu
 load "std::io";
@@ -745,7 +814,12 @@ void main() {
 }
 ```
 
-Symbols are imported by value (copied) - visibility (`@public`/`@private`) is still enforced at the use-site based on the original module
+A module-level `using` applies across all parts of that module. A block-level
+`using` applies from that statement to the end of the block. Imports refer
+to the original symbols, including their overloads and visibility. After
+direct declarations, inner imports take precedence over outer imports.
+Within one scope the first import containing the name wins. Imports are
+neither re-exported nor inherited by submodules.
 
 ---
 
@@ -897,7 +971,7 @@ Explicitly marks a symbol as accessible from other modules. Works on functions, 
 
 ### `@hide`
 
-Makes all following declarations private by default. Works as a switch — stays active until `@unhide`.
+Makes following declarations private by default until `@unhide` or the end of the source file.
 
 ```qu
 @hide i32 internal() { return 1; }

@@ -1,0 +1,14 @@
+module "a";
+
+i32 answer = 21;
+struct Right { i32 n; }
+enum Color { RED, GREEN };
+i32 second() { return twice(get_left().n); }
+i32 from_left(Left v) { return v.n; }
+i32 pick(i32 x, i32 y) { return x + y; }
+i32 before(i32 x) { return x - 1; }
+i32 after(i32 x);
+i32 is_large(Size size) {
+    if (size == Size::LARGE) { return 2; }
+    return 0;
+}

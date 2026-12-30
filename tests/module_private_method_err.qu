@@ -1,0 +1,7 @@
+// error: Cannot access private symbol
+load "modules::closed";
+using closed;
+i32 main() {
+    Crate<i32> c = {40};
+    return c.peek();
+}

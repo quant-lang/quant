@@ -17,9 +17,11 @@ class SemanticAnalyzer {
                   std::vector<std::string> ns)
     : ctx(ctx), module_namespace(std::move(ns)) {}
 
-        void analyze(const std::vector<ast::Stmt*>& stmts, modules::Module* mod = nullptr);
+        static void analyze_modules(CompilerContext& ctx, const std::vector<modules::Module*>& ordered);
 
     private:
+        enum class Pass { Names, Declarations, Globals, Bodies };
+        void analyze(modules::Module& mod, Pass pass);
 
         CompilerContext& ctx;
         const ast::Type* current_function_return_type = nullptr;
@@ -31,7 +33,6 @@ class SemanticAnalyzer {
         std::string current_function_name;
         std::vector<std::string> module_namespace;
         std::vector<std::string> namespace_path;
-        modules::Module* current_module = nullptr;
         bool is_in_region = false;
         int loop_depth = 0;           // nesting depth of while loops
         int break_depth = 0;          // nesting depth of loops and switches ('break' targets)
@@ -49,7 +50,9 @@ class SemanticAnalyzer {
         const ast::Type* analyze_expr(ast::Expr* expr, bool allow_move = false);
         const ast::Type* analyze_block(const ast::Block* block);
         const ast::Type* resolve_lvalue(ast::Expr* expr, const SourceLocation& loc);
+        void collect_names(const std::vector<ast::Stmt*>& stmts);
         void collect_declarations(const std::vector<ast::Stmt*>& stmts);
+        void analyze_globals(const std::vector<ast::Stmt*>& stmts);
 
         // Canonicalize unqualified struct type names to their module-qualified
         // form so cross-module references (qualified or via `using`) match the

@@ -1,0 +1,3 @@
+// error: Multiple module declarations in one source file
+load "modules::fail::bad_header";
+void main() {}

@@ -134,7 +134,7 @@ namespace quant::symb_t {
         }
 
         if (!scopes.empty()) {
-            auto& current = scopes.back();
+            auto& current = scopes.back().symbols;
 
             if (current.contains(name)) {
                 return false;
@@ -145,6 +145,9 @@ namespace quant::symb_t {
         }
 
         auto& current = current_namespace->symbols;
+        symbol.qualified_name = name;
+        for (auto* ns = current_namespace; ns && ns->parent; ns = ns->parent)
+            symbol.qualified_name = ns->name + "::" + symbol.qualified_name;
 
         if (current.contains(name)) {
             return false;
@@ -180,8 +183,8 @@ namespace quant::symb_t {
     }
     Symbol* SymbolTable::lookup_in_current_container(const std::string& name) {
         if (!scopes.empty()) {
-            auto it = scopes.back().find(name);
-            return it == scopes.back().end() ? nullptr : &it->second;
+            auto it = scopes.back().symbols.find(name);
+            return it == scopes.back().symbols.end() ? nullptr : &it->second;
         }
 
         auto it = current_namespace->symbols.find(name);
@@ -222,6 +225,11 @@ namespace quant::symb_t {
             if (!types::types_equal(ov->return_type, candidate.return_type)) {
                 return false;
             }
+            auto is_private = [](const auto& attrs) {
+                return std::any_of(attrs.begin(), attrs.end(), [](const auto& a) { return a.name == "private"; });
+            };
+            if (ov->is_extern != candidate.is_extern ||
+                is_private(ov->attributes) != is_private(candidate.attributes)) return false;
             if (ov->is_defined && candidate.is_defined) {
                 return false;
             }
@@ -312,7 +320,7 @@ namespace quant::symb_t {
             if (sym.variant_symbols.contains(variants[i])) {
                 continue;
             }
-            Symbol vsym{variants[i], VarSymbol{variant_type, false, true, static_cast<int64_t>(i)},{}};
+            Symbol vsym{variants[i], VarSymbol{variant_type, false, true, static_cast<int64_t>(i)}, attrs};
             vsym.owning_module = current_module_ns;
             auto* ptr = memory::make<Symbol>(arena, std::move(vsym));
             sym.variant_symbols.emplace(variants[i], ptr);
@@ -378,6 +386,11 @@ namespace quant::symb_t {
         }
         Symbol symbol{name, std::move(sym), attrs};
         symbol.owning_module = current_module_ns;
+        const auto suffix = name.find('$');
+        if (suffix != std::string::npos) {
+            if (const auto* generic = lookup_qualified(support::split_path(name.substr(0, suffix))))
+                symbol.owning_module = generic->owning_module;
+        }
         auto& current = current_namespace->symbols;
         if (current.contains(name)) {
             current_namespace = saved;
@@ -433,12 +446,15 @@ namespace quant::symb_t {
         return true;
     }
 
+    void SymbolTable::import_namespace(Namespace* ns) {
+        auto& imports = scopes.empty() ? current_namespace->imports : scopes.back().imports;
+        if (std::find(imports.begin(), imports.end(), ns) == imports.end()) imports.push_back(ns);
+    }
+
     Symbol* SymbolTable::lookup(const std::string& name) {
-        for (int i = static_cast<int>(scopes.size()) - 1; i >= 0; --i) {
-            auto it = scopes[i].find(name);
-            if (it != scopes[i].end()) {
-                return &it->second;
-            }
+        for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope) {
+            auto it = scope->symbols.find(name);
+            if (it != scope->symbols.end()) return &it->second;
         }
 
         Namespace* ns = current_namespace;
@@ -452,6 +468,20 @@ namespace quant::symb_t {
             ns = ns->parent;
         }
 
+        auto imported_symbol = [&](const std::vector<Namespace*>& imports) -> Symbol* {
+            for (auto* imported : imports) {
+                auto it = imported->symbols.find(name);
+                if (it != imported->symbols.end()) return it->second;
+            }
+            return nullptr;
+        };
+        for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope) {
+            if (auto* sym = imported_symbol(scope->imports)) return sym;
+        }
+        for (ns = current_namespace; ns; ns = ns->parent) {
+            if (auto* sym = imported_symbol(ns->imports)) return sym;
+            if (ns->module) break;
+        }
         return nullptr;
     }
 

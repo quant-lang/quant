@@ -18,19 +18,28 @@ namespace quant::modules {
 
 namespace fs = std::filesystem;
 
-struct Module {
-    std::string name;                           // e.g. "std::io"
-    fs::path path;                              // primary file
-    std::vector<fs::path> file_paths;            // all files in this module
+struct Module;
 
+struct Dependency {
+    Module* module;
+    const ast::Stmt* load;
+};
+
+struct SourceUnit {
+    std::string key;
+    fs::path path;
+    std::vector<ast::Stmt*> ast;
+    std::vector<Dependency> dependencies;
+};
+
+struct Module {
+    std::string name;
+    std::vector<SourceUnit*> units;
     std::vector<ast::Stmt*> ast;                // merged AST
     std::vector<ast::Attribute> attributes;
-    std::vector<std::string> imports;
     std::vector<std::string> namespace_path;
-    std::vector<Module*> dependencies;           // resolved dependencies
+    std::vector<Dependency> dependencies;           // resolved dependencies
     symb_t::Namespace* ns = nullptr;
-
-    std::unordered_map<std::string, SourceFile> source_files;
 
     bool analyzed = false;
     bool had_parse_errors = false;
@@ -65,8 +74,9 @@ private:
     Module* load_embedded_file(const std::string& rel_path, const std::string& source);
     Module* load_embedded_module(const std::string& imp);
 
-    std::string extract_module_name(const std::vector<ast::Stmt*>& ast,
-                                    std::vector<ast::Attribute>& out_attrs) const;
+    Module* resolve_load(const std::string& name, const fs::path& source);
+    Module* load_directory(const fs::path& dir, const std::string& name, Module* primary, const fs::path& root);
+    std::vector<SourceUnit*> pending;
     void topo_sort();
 
     CompilerContext& ctx;

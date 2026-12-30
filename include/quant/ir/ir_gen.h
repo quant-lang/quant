@@ -55,6 +55,7 @@ struct IRGenerator {
         const modules::Module* module;
         const ast::VarDecl* var;
         const ast::DynamicStmt* hooks;
+        symb_t::Namespace* scope = nullptr;
     };
     const ast::FuncStmt* entry = nullptr;
     std::vector<Startup> startup;

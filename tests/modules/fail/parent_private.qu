@@ -1,0 +1,3 @@
+module "modules::tree::other";
+
+i32 run() { return secret(); }

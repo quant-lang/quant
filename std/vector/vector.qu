@@ -24,6 +24,7 @@ module "std::vector";
 
 load "std::heap";
 load "std::types";
+using std::types;
 
 struct vec<T> {
     mut *T data;
