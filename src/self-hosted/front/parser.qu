@@ -10,7 +10,9 @@ load "std::types";
 using std::types;
 
 load "std::vector";
+load "std::string";
 using std::vector;
+using std::string;
 
 load "front::token";
 using front::token;
@@ -53,13 +55,13 @@ struct Parser {
     mut Token previous;
     mut vec<Token> buffer;
     mut u64 buffer_head;
-    mut Region arena;
+    mut &Region arena;
     mut *StrNode current_type_params;
     mut *ErrorNode err_head;
     mut *ErrorNode err_tail;
 };
 
-Parser parser_init(Lexer lex, Region arena) {
+Parser parser_init(Lexer lex, &Region arena) {
     mut Parser p;
     p.lexer = lex;
     p.arena = arena;
@@ -68,7 +70,7 @@ Parser parser_init(Lexer lex, Region arena) {
     p.err_head = nullptr;
     p.err_tail = nullptr;
     p.current = p.lexer.next_token();
-    return p;
+    return move(p);
 }
 
 /// Low-level token helpers ///
@@ -98,18 +100,18 @@ bool match(mut *Parser p, TokenType type) {
 
 // match_closing_angle - consume one '>' that may be the first half of '>>'.
 // Nested generic arguments (vec<vec<i32>>) tokenize their closing '>>' as a
-// single TOKEN_SHR, so leave the second '>' as the current token.
+// single TokenType::TOKEN_SHR, so leave the second '>' as the current token.
 bool match_closing_angle(mut *Parser p) {
-    if (match(p, TOKEN_GT))
+    if (match(p, TokenType::TOKEN_GT))
         return true;
-    if (!check(p, TOKEN_SHR))
+    if (!check(p, TokenType::TOKEN_SHR))
         return false;
 
     Token first = p.current;
     p.previous = first;
 
     mut Token rest = first;
-    rest.type = TOKEN_GT;
+    rest.type = TokenType::TOKEN_GT;
     if (rest.text.len > 0) {
         rest.text = slice_make<u8>(((rest.text.data as! u64) + 1) as! *u8,
                                    rest.text.len - 1);
@@ -139,7 +141,7 @@ Token at_token(mut *Parser p, i32 n) {
 Token expect(mut *Parser p, TokenType type, str msg) {
     if (!check(p, type)) {
         mut *ErrorNode e = p.arena.bump(#sizeof(ErrorNode)) as! *ErrorNode;
-        e.msg = slice_make<u8>(msg, str_len(msg));
+        e.msg = slice_make<u8>(msg, std::string::str_len(msg));
         e.line = p.current.loc.line;
         e.column = p.current.loc.column;
         e.length = p.current.loc.length;
@@ -149,17 +151,17 @@ Token expect(mut *Parser p, TokenType type, str msg) {
             p.err_tail.next = e;
         p.err_tail = e;
 
-        if (type == TOKEN_LBRACE || type == TOKEN_RBRACE ||
-            type == TOKEN_SEMICOLON || type == TOKEN_RPAREN) {
+        if (type == TokenType::TOKEN_LBRACE || type == TokenType::TOKEN_RBRACE ||
+            type == TokenType::TOKEN_SEMICOLON || type == TokenType::TOKEN_RPAREN) {
             sync(p);
-            if ((type == TOKEN_SEMICOLON || type == TOKEN_RPAREN) &&
-                check(p, TOKEN_RBRACE)) {
+            if ((type == TokenType::TOKEN_SEMICOLON || type == TokenType::TOKEN_RPAREN) &&
+                check(p, TokenType::TOKEN_RBRACE)) {
                 return p.current;
             }
         }
 
         Token bad = p.current;
-        if (!check(p, TOKEN_EOF)) {
+        if (!check(p, TokenType::TOKEN_EOF)) {
             advance(p);
         }
         return bad;
@@ -170,24 +172,24 @@ Token expect(mut *Parser p, TokenType type, str msg) {
 
 void sync(mut *Parser p) {
     mut i32 nesting = 0;
-    while (!check(p, TOKEN_EOF)) {
-        if (check(p, TOKEN_SEMICOLON) && nesting == 0)
+    while (!check(p, TokenType::TOKEN_EOF)) {
+        if (check(p, TokenType::TOKEN_SEMICOLON) && nesting == 0)
             return;
-        if (check(p, TOKEN_RBRACE)) {
+        if (check(p, TokenType::TOKEN_RBRACE)) {
             if (nesting == 0)
                 return;
             nesting--;
         }
-        if (check(p, TOKEN_LBRACE))
+        if (check(p, TokenType::TOKEN_LBRACE))
             nesting++;
         if (nesting == 0) {
-            if (check(p, TOKEN_STRUCT) || check(p, TOKEN_IF) ||
-                check(p, TOKEN_WHILE) || check(p, TOKEN_FOR) || check(p, TOKEN_SWITCH) ||
-                check(p, TOKEN_RETURN) || check(p, TOKEN_NAMESPACE) ||
-                check(p, TOKEN_BREAK) || check(p, TOKEN_CONTINUE) ||
-                check(p, TOKEN_MODULE) || check(p, TOKEN_LOAD) || check(p, TOKEN_USING) ||
-                check(p, TOKEN_AT) || check(p, TOKEN_EXTERN) || check(p, TOKEN_REGION) ||
-                check(p, TOKEN_ENUM)) {
+            if (check(p, TokenType::TOKEN_STRUCT) || check(p, TokenType::TOKEN_IF) ||
+                check(p, TokenType::TOKEN_WHILE) || check(p, TokenType::TOKEN_FOR) || check(p, TokenType::TOKEN_SWITCH) ||
+                check(p, TokenType::TOKEN_RETURN) || check(p, TokenType::TOKEN_NAMESPACE) ||
+                check(p, TokenType::TOKEN_BREAK) || check(p, TokenType::TOKEN_CONTINUE) ||
+                check(p, TokenType::TOKEN_MODULE) || check(p, TokenType::TOKEN_LOAD) || check(p, TokenType::TOKEN_USING) ||
+                check(p, TokenType::TOKEN_AT) || check(p, TokenType::TOKEN_EXTERN) || check(p, TokenType::TOKEN_REGION) ||
+                check(p, TokenType::TOKEN_ENUM)) {
                 return;
             }
         }
@@ -197,7 +199,7 @@ void sync(mut *Parser p) {
 
 void error_at(mut *Parser p, Token t, str msg) {
     mut *ErrorNode e = p.arena.bump(#sizeof(ErrorNode)) as! *ErrorNode;
-    e.msg = slice_make<u8>(msg, str_len(msg));
+    e.msg = slice_make<u8>(msg, std::string::str_len(msg));
     e.line = t.loc.line;
     e.column = t.loc.column;
     e.length = t.loc.length;
@@ -213,11 +215,31 @@ void error_at(mut *Parser p, Token t, str msg) {
 // is_type_token - true if `t` can start a type: the builtin type keywords
 // plus '*' and '&' (for pointer/reference types).
 bool is_type_token(TokenType t) {
-    if (t == TOKEN_STAR)
+    if (t == TokenType::TOKEN_STAR)
         return true;
-    if (t == TOKEN_AMP)
+    if (t == TokenType::TOKEN_AMP)
         return true;
-    return t >= TOKEN_VOID && t <= TOKEN_CHAR_TYPE;
+    switch (t) {
+        case TokenType::TOKEN_VOID:
+        case TokenType::TOKEN_BOOL:
+        case TokenType::TOKEN_I8:
+        case TokenType::TOKEN_I16:
+        case TokenType::TOKEN_I32:
+        case TokenType::TOKEN_I64:
+        case TokenType::TOKEN_U8:
+        case TokenType::TOKEN_U16:
+        case TokenType::TOKEN_U32:
+        case TokenType::TOKEN_U64:
+        case TokenType::TOKEN_F32:
+        case TokenType::TOKEN_F64:
+        case TokenType::TOKEN_STR_TYPE:
+        case TokenType::TOKEN_CHAR_TYPE: {
+            return true;
+        }
+        default: {
+            return false;
+        }
+    }
 }
 
 // prim_type - allocate a scalar/string/char TypeNode with the given kind.
@@ -231,12 +253,12 @@ bool is_type_token(TokenType t) {
 // return the corresponding TypeNode. `str` is an alias for *char, so it
 // desugars to a pointer node whose target is char (u8).
 *TypeNode match_prim_type(mut *Parser p) {
-    if (p.current.type == TOKEN_STR_TYPE) {
+    if (p.current.type == TokenType::TOKEN_STR_TYPE) {
         advance(p);
         mut *TypeNode target = alloc_type(p.arena);
-        target.kind = TYPE_U8;
+        target.kind = TypeKind::TYPE_U8;
         mut *TypeNode t = alloc_type(p.arena);
-        t.kind = TYPE_POINTER;
+        t.kind = TypeKind::TYPE_POINTER;
         t.pointed = target;
         return t;
     }
@@ -257,7 +279,7 @@ bool is_type_token(TokenType t) {
 
 *ExprNode make_binary(mut *Parser p, *ExprNode left, *ExprNode right, BinaryOp op) {
     mut *ExprNode e = alloc_expr(p.arena);
-    e.kind = EXPR_BINARY;
+    e.kind = ExprKind::EXPR_BINARY;
     e.lhs = left;
     e.rhs = right;
     e.bin_op = op;
@@ -269,7 +291,7 @@ bool is_type_token(TokenType t) {
 
 *ExprNode make_shift(mut *Parser p, *ExprNode left, *ExprNode right, bool is_left) {
     mut *ExprNode e = alloc_expr(p.arena);
-    e.kind = EXPR_SHIFT;
+    e.kind = ExprKind::EXPR_SHIFT;
     e.lhs = left;
     e.rhs = right;
     e.is_left = is_left;
@@ -281,7 +303,7 @@ bool is_type_token(TokenType t) {
 
 *ExprNode make_cast(mut *Parser p, *ExprNode value, *TypeNode target, CastKind kind) {
     mut *ExprNode e = alloc_expr(p.arena);
-    e.kind = EXPR_CAST;
+    e.kind = ExprKind::EXPR_CAST;
     e.base = value;
     e.cast_type = target;
     e.cast_kind = kind;
@@ -302,13 +324,13 @@ bool param_chain_has(*StrNode params, slice<u8> name) {
 *TypeNode bind_type_params(mut *Parser p, *TypeNode t, *StrNode params) {
     if (t == nullptr)
         return t;
-    if (t.kind == TYPE_GENERIC)
+    if (t.kind == TypeKind::TYPE_GENERIC)
         return t;
-    if (t.kind == TYPE_STRUCT) {
+    if (t.kind == TypeKind::TYPE_STRUCT) {
         if (t.arg_head == nullptr) {
             if (param_chain_has(params, t.struct_name)) {
                 mut *TypeNode g = alloc_type(p.arena);
-                g.kind = TYPE_GENERIC;
+                g.kind = TypeKind::TYPE_GENERIC;
                 g.struct_name = t.struct_name;
                 return g;
             }
@@ -316,7 +338,7 @@ bool param_chain_has(*StrNode params, slice<u8> name) {
         }
         return t;
     }
-    if (t.kind == TYPE_POINTER || t.kind == TYPE_REFERENCE) {
+    if (t.kind == TypeKind::TYPE_POINTER || t.kind == TypeKind::TYPE_REFERENCE) {
         mut *TypeNode p2 = alloc_type(p.arena);
         p2.kind = t.kind;
         p2.pointed = bind_type_params(p, t.pointed, params);
@@ -326,7 +348,7 @@ bool param_chain_has(*StrNode params, slice<u8> name) {
 }
 
 // process_escapes - copy `raw` into the arena, expanding backslash sequences.
-str process_escapes(Region arena, slice<u8> raw) {
+str process_escapes(&Region arena, slice<u8> raw) {
     mut u64 out_len = 0;
     for (mut u64 i = 0; i < raw.len(); i++) {
         u8 c = raw.get(i);
@@ -373,51 +395,51 @@ bool looks_like_generic_args(mut *Parser p) {
     while (true) {
         Token t = peek(p, i);
         switch (t.type) {
-            case TOKEN_IDENT:
-            case TOKEN_COLON_COLON:
-            case TOKEN_VOID:
-            case TOKEN_BOOL:
-            case TOKEN_I8:
-            case TOKEN_I16:
-            case TOKEN_I32:
-            case TOKEN_I64:
-            case TOKEN_U8:
-            case TOKEN_U16:
-            case TOKEN_U32:
-            case TOKEN_U64:
-            case TOKEN_F32:
-            case TOKEN_F64:
-            case TOKEN_STR_TYPE:
-            case TOKEN_CHAR_TYPE:
-            case TOKEN_STAR:
-            case TOKEN_AMP:
+            case TokenType::TOKEN_IDENT:
+            case TokenType::TOKEN_COLON_COLON:
+            case TokenType::TOKEN_VOID:
+            case TokenType::TOKEN_BOOL:
+            case TokenType::TOKEN_I8:
+            case TokenType::TOKEN_I16:
+            case TokenType::TOKEN_I32:
+            case TokenType::TOKEN_I64:
+            case TokenType::TOKEN_U8:
+            case TokenType::TOKEN_U16:
+            case TokenType::TOKEN_U32:
+            case TokenType::TOKEN_U64:
+            case TokenType::TOKEN_F32:
+            case TokenType::TOKEN_F64:
+            case TokenType::TOKEN_STR_TYPE:
+            case TokenType::TOKEN_CHAR_TYPE:
+            case TokenType::TOKEN_STAR:
+            case TokenType::TOKEN_AMP:
                 break;
-            case TOKEN_LT:
+            case TokenType::TOKEN_LT:
                 {
                     depth++;
                     break;
                 }
-            case TOKEN_GT:
+            case TokenType::TOKEN_GT:
                 {
                     depth = depth - 1;
                     if (depth == 0) {
                         Token after = peek(p, i + 1);
-                        return after.type == TOKEN_LPAREN || after.type == TOKEN_LBRACE;
+                        return after.type == TokenType::TOKEN_LPAREN || after.type == TokenType::TOKEN_LBRACE;
                     }
                     break;
                 }
-            case TOKEN_SHR:
+            case TokenType::TOKEN_SHR:
                 {
                     // `>>` closes two nested generic argument lists at once.
                     depth = depth - 2;
                     if (depth <= 0) {
                         Token after = peek(p, i + 1);
                         return depth == 0 &&
-                               (after.type == TOKEN_LPAREN || after.type == TOKEN_LBRACE);
+                               (after.type == TokenType::TOKEN_LPAREN || after.type == TokenType::TOKEN_LBRACE);
                     }
                     break;
                 }
-            case TOKEN_COMMA:
+            case TokenType::TOKEN_COMMA:
                 break;
             default:
                 return false;
@@ -430,17 +452,17 @@ bool looks_like_generic_args(mut *Parser p) {
 /// Type parser ///
 
 *TypeNode parse_type(mut *Parser p, bool allow_implicit_void, *StrNode type_params) {
-    if (match(p, TOKEN_STAR)) {
+    if (match(p, TokenType::TOKEN_STAR)) {
         *TypeNode base = parse_type(p, allow_implicit_void, type_params);
         mut *TypeNode t = alloc_type(p.arena);
-        t.kind = TYPE_POINTER;
+        t.kind = TypeKind::TYPE_POINTER;
         t.pointed = base;
         return t;
     }
-    if (match(p, TOKEN_AMP)) {
+    if (match(p, TokenType::TOKEN_AMP)) {
         *TypeNode base = parse_type(p, allow_implicit_void, type_params);
         mut *TypeNode t = alloc_type(p.arena);
-        t.kind = TYPE_REFERENCE;
+        t.kind = TypeKind::TYPE_REFERENCE;
         t.pointed = base;
         return t;
     }
@@ -448,11 +470,11 @@ bool looks_like_generic_args(mut *Parser p) {
     if (p.current.is_type())
         return match_prim_type(p);
 
-    if (match(p, TOKEN_IDENT)) {
+    if (match(p, TokenType::TOKEN_IDENT)) {
         mut *u8 span_start = p.previous.text.data;
         mut u64 total_len = p.previous.text.len();
-        while (match(p, TOKEN_COLON_COLON)) {
-            Token part = expect(p, TOKEN_IDENT, "Expected identifier after ::");
+        while (match(p, TokenType::TOKEN_COLON_COLON)) {
+            Token part = expect(p, TokenType::TOKEN_IDENT, "Expected identifier after ::");
             total_len = total_len + 2 + part.text.len();
         }
         slice<u8> full = slice_make<u8>(span_start, total_len);
@@ -462,7 +484,7 @@ bool looks_like_generic_args(mut *Parser p) {
             while (tp != nullptr) {
                 if (slice_eq(tp.value, full)) {
                     mut *TypeNode t = alloc_type(p.arena);
-                    t.kind = TYPE_GENERIC;
+                    t.kind = TypeKind::TYPE_GENERIC;
                     t.struct_name = full;
                     return t;
                 }
@@ -470,9 +492,9 @@ bool looks_like_generic_args(mut *Parser p) {
             }
         }
 
-        if (match(p, TOKEN_LT)) {
+        if (match(p, TokenType::TOKEN_LT)) {
             mut *TypeNode t = alloc_type(p.arena);
-            t.kind = TYPE_STRUCT;
+            t.kind = TypeKind::TYPE_STRUCT;
             t.struct_name = full;
             mut *TypeNode ta_tail = nullptr;
             while (true) {
@@ -484,23 +506,23 @@ bool looks_like_generic_args(mut *Parser p) {
                     ta_tail.next = a;
                     ta_tail = a;
                 }
-                if (!match(p, TOKEN_COMMA))
+                if (!match(p, TokenType::TOKEN_COMMA))
                     break;
             }
             if (!match_closing_angle(p))
-                expect(p, TOKEN_GT, "Expected '>' after type arguments");
+                expect(p, TokenType::TOKEN_GT, "Expected '>' after type arguments");
             return t;
         }
 
         mut *TypeNode t = alloc_type(p.arena);
-        t.kind = TYPE_STRUCT;
+        t.kind = TypeKind::TYPE_STRUCT;
         t.struct_name = full;
         return t;
     }
 
     if (allow_implicit_void) {
         mut *TypeNode t = alloc_type(p.arena);
-        t.kind = TYPE_VOID;
+        t.kind = TypeKind::TYPE_VOID;
         return t;
     }
 
@@ -511,7 +533,7 @@ bool looks_like_generic_args(mut *Parser p) {
 /// Exprs ///
 
 *ExprNode parse_prefix(mut *Parser p) {
-    if (match(p, TOKEN_NUMBER)) {
+    if (match(p, TokenType::TOKEN_NUMBER)) {
         mut slice<u8> text = p.previous.text;
         mut bool is_float = false;
         for (mut u64 fi = 0; fi < text.len(); fi++) {
@@ -523,45 +545,45 @@ bool looks_like_generic_args(mut *Parser p) {
         }
         if (is_float) {
             f64 val = p.previous.number.unwrap_or(0.0);
-            mut *ExprNode e = make_expr_node(p, EXPR_FLOAT, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
+            mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_FLOAT, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
             e.float_value = val;
             return e;
         }
-        mut *ExprNode e = make_expr_node(p, EXPR_INT, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
+        mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_INT, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
         e.int_value = p.previous.inum as i64;
         return e;
     }
 
-    if (match(p, TOKEN_STRING)) {
-        mut *ExprNode e = make_expr_node(p, EXPR_STRING, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
+    if (match(p, TokenType::TOKEN_STRING)) {
+        mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_STRING, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
         e.string_value = process_escapes(p.arena, p.previous.text);
         return e;
     }
 
-    if (match(p, TOKEN_CHAR_LITERAL)) {
-        mut *ExprNode e = make_expr_node(p, EXPR_CHAR, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
+    if (match(p, TokenType::TOKEN_CHAR_LITERAL)) {
+        mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_CHAR, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
         e.char_value = p.previous.char_val.unwrap_or(0);
         return e;
     }
 
-    if (match(p, TOKEN_TRUE)) {
-        mut *ExprNode e = make_expr_node(p, EXPR_BOOL, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
+    if (match(p, TokenType::TOKEN_TRUE)) {
+        mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_BOOL, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
         e.bool_value = 1;
         return e;
     }
 
-    if (match(p, TOKEN_FALSE)) {
-        mut *ExprNode e = make_expr_node(p, EXPR_BOOL, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
+    if (match(p, TokenType::TOKEN_FALSE)) {
+        mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_BOOL, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
         e.bool_value = 0;
         return e;
     }
 
-    if (match(p, TOKEN_NULLPTR)) {
-        mut *ExprNode e = make_expr_node(p, EXPR_NULLPTR, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
+    if (match(p, TokenType::TOKEN_NULLPTR)) {
+        mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_NULLPTR, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
         return e;
     }
 
-    if (match(p, TOKEN_HASH)) {
+    if (match(p, TokenType::TOKEN_HASH)) {
         mut *ExprNode e = parse_expr(p, 10);
         if (e == nullptr)
             return e;
@@ -569,49 +591,49 @@ bool looks_like_generic_args(mut *Parser p) {
         return e;
     }
 
-    if (match(p, TOKEN_SIZEOF)) {
-        expect(p, TOKEN_LPAREN, "Expected '(' after sizeof");
+    if (match(p, TokenType::TOKEN_SIZEOF)) {
+        expect(p, TokenType::TOKEN_LPAREN, "Expected '(' after sizeof");
         *TypeNode type = parse_type(p, false, p.current_type_params);
-        expect(p, TOKEN_RPAREN, "Expected ')' after sizeof type");
-        mut *ExprNode e = make_expr_node(p, EXPR_SIZEOF, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
+        expect(p, TokenType::TOKEN_RPAREN, "Expected ')' after sizeof type");
+        mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_SIZEOF, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
         e.cast_type = type;
         return e;
     }
 
-    if (match(p, TOKEN_NOT)) {
+    if (match(p, TokenType::TOKEN_NOT)) {
         *ExprNode operand = parse_expr(p, 10);
-        mut *ExprNode e = make_expr_node(p, EXPR_UNARY, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
+        mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_UNARY, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
         e.operand = operand;
-        e.un_op = OP_NOT;
+        e.un_op = UnaryOp::OP_NOT;
         return e;
     }
 
-    if (match(p, TOKEN_MINUS)) {
+    if (match(p, TokenType::TOKEN_MINUS)) {
         *ExprNode operand = parse_expr(p, 10);
-        mut *ExprNode e = make_expr_node(p, EXPR_UNARY, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
+        mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_UNARY, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
         e.operand = operand;
-        e.un_op = OP_NEG;
+        e.un_op = UnaryOp::OP_NEG;
         return e;
     }
 
-    if (match(p, TOKEN_AMP)) {
+    if (match(p, TokenType::TOKEN_AMP)) {
         *ExprNode operand = parse_expr(p, 10);
-        mut *ExprNode e = make_expr_node(p, EXPR_UNARY, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
+        mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_UNARY, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
         e.operand = operand;
-        e.un_op = OP_ADDR_OF;
+        e.un_op = UnaryOp::OP_ADDR_OF;
         return e;
     }
 
-    if (match(p, TOKEN_IDENT)) {
-        mut *ExprNode expr = make_expr_node(p, EXPR_VAR, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
+    if (match(p, TokenType::TOKEN_IDENT)) {
+        mut *ExprNode expr = make_expr_node(p, ExprKind::EXPR_VAR, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
         expr.name = p.previous.text;
 
-        while (match(p, TOKEN_COLON_COLON)) {
-            Token name = expect(p, TOKEN_IDENT, "Expected identifier after ::");
-            mut *ExprNode rhs = make_expr_node(p, EXPR_VAR, name.loc.line, name.loc.column, name.loc.length);
+        while (match(p, TokenType::TOKEN_COLON_COLON)) {
+            Token name = expect(p, TokenType::TOKEN_IDENT, "Expected identifier after ::");
+            mut *ExprNode rhs = make_expr_node(p, ExprKind::EXPR_VAR, name.loc.line, name.loc.column, name.loc.length);
             rhs.name = name.text;
 
-            mut *ExprNode ns = make_expr_node(p, EXPR_NAMESPACE, expr.line, expr.column, expr.length);
+            mut *ExprNode ns = make_expr_node(p, ExprKind::EXPR_NAMESPACE, expr.line, expr.column, expr.length);
             ns.lhs = expr;
             ns.rhs = rhs;
             expr = ns;
@@ -620,23 +642,23 @@ bool looks_like_generic_args(mut *Parser p) {
         return expr;
     }
 
-    if (match(p, TOKEN_LPAREN)) {
+    if (match(p, TokenType::TOKEN_LPAREN)) {
         mut *ExprNode e = parse_expr(p, 0);
-        expect(p, TOKEN_RPAREN, "Expected ')'");
+        expect(p, TokenType::TOKEN_RPAREN, "Expected ')'");
         return e;
     }
 
     if (is_type_token(p.current.type)) {
         *TypeNode type = parse_type(p, false, p.current_type_params);
         if (type != nullptr) {
-            return make_expr_node(p, EXPR_TYPE, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
+            return make_expr_node(p, ExprKind::EXPR_TYPE, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
         }
     }
 
-    if (match(p, TOKEN_LBRACE)) {
+    if (match(p, TokenType::TOKEN_LBRACE)) {
         mut *ExprNode ih = nullptr;
         mut *ExprNode it = nullptr;
-        if (!check(p, TOKEN_RBRACE)) {
+        if (!check(p, TokenType::TOKEN_RBRACE)) {
             while (true) {
                 *ExprNode arg = parse_expr(p, 0);
                 if (ih == nullptr) {
@@ -646,19 +668,19 @@ bool looks_like_generic_args(mut *Parser p) {
                     it.next = arg;
                     it = arg;
                 }
-                if (!match(p, TOKEN_COMMA))
+                if (!match(p, TokenType::TOKEN_COMMA))
                     break;
             }
         }
-        expect(p, TOKEN_RBRACE, "Expected '}' after struct init");
-        mut *ExprNode e = make_expr_node(p, EXPR_STRUCT_INIT, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
+        expect(p, TokenType::TOKEN_RBRACE, "Expected '}' after struct init");
+        mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_STRUCT_INIT, p.previous.loc.line, p.previous.loc.column, p.previous.loc.length);
         e.arg_head = ih;
         e.arg_tail = it;
         return e;
     }
 
     error_at(p, p.current, "Unexpected token");
-    if (!check(p, TOKEN_EOF)) {
+    if (!check(p, TokenType::TOKEN_EOF)) {
         advance(p);
     }
     return nullptr;
@@ -666,9 +688,9 @@ bool looks_like_generic_args(mut *Parser p) {
 
 *ExprNode parse_postfix(mut *Parser p, mut *ExprNode left) {
     while (true) {
-        if (check(p, TOKEN_LT)) {
+        if (check(p, TokenType::TOKEN_LT)) {
             Token n1 = peek(p, 0);
-            if (n1.type == TOKEN_IDENT || is_type_token(n1.type)) {
+            if (n1.type == TokenType::TOKEN_IDENT || is_type_token(n1.type)) {
                 if (looks_like_generic_args(p)) {
                     advance(p);
                     mut *TypeNode ta_head = nullptr;
@@ -682,17 +704,17 @@ bool looks_like_generic_args(mut *Parser p) {
                             ta_tail.next = ta;
                             ta_tail = ta;
                         }
-                        if (!match(p, TOKEN_COMMA))
+                        if (!match(p, TokenType::TOKEN_COMMA))
                             break;
                     }
                     if (!match_closing_angle(p))
-                        expect(p, TOKEN_GT, "Expected '>' after generic type arguments");
+                        expect(p, TokenType::TOKEN_GT, "Expected '>' after generic type arguments");
 
-                    if (check(p, TOKEN_LBRACE)) {
+                    if (check(p, TokenType::TOKEN_LBRACE)) {
                         advance(p);
                         mut *ExprNode ih = nullptr;
                         mut *ExprNode it = nullptr;
-                        if (!check(p, TOKEN_RBRACE)) {
+                        if (!check(p, TokenType::TOKEN_RBRACE)) {
                             while (true) {
                                 *ExprNode arg = parse_expr(p, 0);
                                 if (ih == nullptr) {
@@ -702,12 +724,12 @@ bool looks_like_generic_args(mut *Parser p) {
                                     it.next = arg;
                                     it = arg;
                                 }
-                                if (!match(p, TOKEN_COMMA))
+                                if (!match(p, TokenType::TOKEN_COMMA))
                                     break;
                             }
                         }
-                        expect(p, TOKEN_RBRACE, "Expected '}' after struct init");
-                        mut *ExprNode e = make_expr_node(p, EXPR_STRUCT_INIT, left.line, left.column, left.length);
+                        expect(p, TokenType::TOKEN_RBRACE, "Expected '}' after struct init");
+                        mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_STRUCT_INIT, left.line, left.column, left.length);
                         e.init_type_ref = left;
                         e.type_arg_head = ta_head;
                         e.type_arg_tail = ta_tail;
@@ -717,10 +739,10 @@ bool looks_like_generic_args(mut *Parser p) {
                         continue;
                     }
 
-                    expect(p, TOKEN_LPAREN, "Expected '(' after generic function name");
+                    expect(p, TokenType::TOKEN_LPAREN, "Expected '(' after generic function name");
                     mut *ExprNode ah = nullptr;
                     mut *ExprNode at = nullptr;
-                    if (!check(p, TOKEN_RPAREN)) {
+                    if (!check(p, TokenType::TOKEN_RPAREN)) {
                         while (true) {
                             *ExprNode arg = parse_expr(p, 0);
                             if (ah == nullptr) {
@@ -730,12 +752,12 @@ bool looks_like_generic_args(mut *Parser p) {
                                 at.next = arg;
                                 at = arg;
                             }
-                            if (!match(p, TOKEN_COMMA))
+                            if (!match(p, TokenType::TOKEN_COMMA))
                                 break;
                         }
                     }
-                    expect(p, TOKEN_RPAREN, "Expected ')'");
-                    mut *ExprNode e = make_expr_node(p, EXPR_CALL, left.line, left.column, left.length);
+                    expect(p, TokenType::TOKEN_RPAREN, "Expected ')'");
+                    mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_CALL, left.line, left.column, left.length);
                     e.callee = left;
                     e.arg_head = ah;
                     e.arg_tail = at;
@@ -747,10 +769,10 @@ bool looks_like_generic_args(mut *Parser p) {
             }
         }
 
-        if (match(p, TOKEN_LPAREN)) {
+        if (match(p, TokenType::TOKEN_LPAREN)) {
             mut *ExprNode ah = nullptr;
             mut *ExprNode at = nullptr;
-            if (!check(p, TOKEN_RPAREN)) {
+            if (!check(p, TokenType::TOKEN_RPAREN)) {
                 while (true) {
                     *ExprNode arg = parse_expr(p, 0);
                     if (ah == nullptr) {
@@ -760,12 +782,12 @@ bool looks_like_generic_args(mut *Parser p) {
                         at.next = arg;
                         at = arg;
                     }
-                    if (!match(p, TOKEN_COMMA))
+                    if (!match(p, TokenType::TOKEN_COMMA))
                         break;
                 }
             }
-            expect(p, TOKEN_RPAREN, "Expected ')'");
-            mut *ExprNode e = make_expr_node(p, EXPR_CALL, left.line, left.column, left.length);
+            expect(p, TokenType::TOKEN_RPAREN, "Expected ')'");
+            mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_CALL, left.line, left.column, left.length);
             e.callee = left;
             e.arg_head = ah;
             e.arg_tail = at;
@@ -773,10 +795,10 @@ bool looks_like_generic_args(mut *Parser p) {
             continue;
         }
 
-        if (match(p, TOKEN_LBRACE)) {
+        if (match(p, TokenType::TOKEN_LBRACE)) {
             mut *ExprNode ih = nullptr;
             mut *ExprNode it = nullptr;
-            if (!check(p, TOKEN_RBRACE)) {
+            if (!check(p, TokenType::TOKEN_RBRACE)) {
                 while (true) {
                     *ExprNode arg = parse_expr(p, 0);
                     if (ih == nullptr) {
@@ -786,12 +808,12 @@ bool looks_like_generic_args(mut *Parser p) {
                         it.next = arg;
                         it = arg;
                     }
-                    if (!match(p, TOKEN_COMMA))
+                    if (!match(p, TokenType::TOKEN_COMMA))
                         break;
                 }
             }
-            expect(p, TOKEN_RBRACE, "Expected '}' after struct init");
-            mut *ExprNode e = make_expr_node(p, EXPR_STRUCT_INIT, left.line, left.column, left.length);
+            expect(p, TokenType::TOKEN_RBRACE, "Expected '}' after struct init");
+            mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_STRUCT_INIT, left.line, left.column, left.length);
             e.init_type_ref = left;
             e.arg_head = ih;
             e.arg_tail = it;
@@ -799,48 +821,48 @@ bool looks_like_generic_args(mut *Parser p) {
             continue;
         }
 
-        if (match(p, TOKEN_LBRACKET)) {
+        if (match(p, TokenType::TOKEN_LBRACKET)) {
             *ExprNode index = parse_expr(p, 0);
-            expect(p, TOKEN_RBRACKET, "Expected ']'");
-            mut *ExprNode e = make_expr_node(p, EXPR_INDEX, left.line, left.column, left.length);
+            expect(p, TokenType::TOKEN_RBRACKET, "Expected ']'");
+            mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_INDEX, left.line, left.column, left.length);
             e.base = left;
             e.index = index;
             left = e;
             continue;
         }
 
-        if (match(p, TOKEN_DOT)) {
-            Token field = expect(p, TOKEN_IDENT, "Expected field name after '.'");
-            mut *ExprNode e = make_expr_node(p, EXPR_FIELD, left.line, left.column, left.length);
+        if (match(p, TokenType::TOKEN_DOT)) {
+            Token field = expect(p, TokenType::TOKEN_IDENT, "Expected field name after '.'");
+            mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_FIELD, left.line, left.column, left.length);
             e.base = left;
             e.name = field.text;
             left = e;
             continue;
         }
 
-        if (check(p, TOKEN_PLUS_PLUS) || check(p, TOKEN_MINUS_MINUS)) {
+        if (check(p, TokenType::TOKEN_PLUS_PLUS) || check(p, TokenType::TOKEN_MINUS_MINUS)) {
             Token op = advance(p);
-            if (left.kind != EXPR_VAR && left.kind != EXPR_FIELD && left.kind != EXPR_INDEX) {
+            if (left.kind != ExprKind::EXPR_VAR && left.kind != ExprKind::EXPR_FIELD && left.kind != ExprKind::EXPR_INDEX) {
                 error_at(p, op, "Invalid increment/decrement target");
                 return left;
             }
-            mut *ExprNode one = make_expr_node(p, EXPR_INT, op.loc.line, op.loc.column, op.loc.length);
+            mut *ExprNode one = make_expr_node(p, ExprKind::EXPR_INT, op.loc.line, op.loc.column, op.loc.length);
             one.int_value = 1;
-            mut TokenType base_op = TOKEN_MINUS;
-            if (op.type == TOKEN_PLUS_PLUS)
-                base_op = TOKEN_PLUS;
+            mut TokenType base_op = TokenType::TOKEN_MINUS;
+            if (op.type == TokenType::TOKEN_PLUS_PLUS)
+                base_op = TokenType::TOKEN_PLUS;
             *ExprNode bin = make_binary(p, left, one, get_op_from_token(base_op));
-            mut *ExprNode e = make_expr_node(p, EXPR_ASSIGN, left.line, left.column, left.length);
+            mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_ASSIGN, left.line, left.column, left.length);
             e.target = left;
             e.value = bin;
             left = e;
             continue;
         }
 
-        if (match(p, TOKEN_AS)) {
-            mut CastKind kind = CAST_VALUE;
-            if (match(p, TOKEN_NOT)) {
-                kind = CAST_BIT;
+        if (match(p, TokenType::TOKEN_AS)) {
+            mut CastKind kind = CastKind::CAST_VALUE;
+            if (match(p, TokenType::TOKEN_NOT)) {
+                kind = CastKind::CAST_BIT;
             }
             *TypeNode target = parse_type(p, false, p.current_type_params);
             if (target == nullptr) {
@@ -871,47 +893,47 @@ bool looks_like_generic_args(mut *Parser p) {
 
         Token op = advance(p);
 
-        if (op.type == TOKEN_EQ) {
-            if (left.kind != EXPR_VAR && left.kind != EXPR_FIELD && left.kind != EXPR_INDEX) {
+        if (op.type == TokenType::TOKEN_EQ) {
+            if (left.kind != ExprKind::EXPR_VAR && left.kind != ExprKind::EXPR_FIELD && left.kind != ExprKind::EXPR_INDEX) {
                 error_at(p, op, "Invalid assignment target");
                 parse_expr(p, prec);
                 return left;
             }
             mut *ExprNode right = parse_expr(p, prec);
-            mut *ExprNode e = make_expr_node(p, EXPR_ASSIGN, left.line, left.column, left.length);
+            mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_ASSIGN, left.line, left.column, left.length);
             e.target = left;
             e.value = right;
             return e;
         }
 
-        if (op.type == TOKEN_PLUS_EQ || op.type == TOKEN_MINUS_EQ ||
-            op.type == TOKEN_STAR_EQ || op.type == TOKEN_SLASH_EQ ||
-            op.type == TOKEN_AMP_EQ || op.type == TOKEN_PIPE_EQ) {
+        if (op.type == TokenType::TOKEN_PLUS_EQ || op.type == TokenType::TOKEN_MINUS_EQ ||
+            op.type == TokenType::TOKEN_STAR_EQ || op.type == TokenType::TOKEN_SLASH_EQ ||
+            op.type == TokenType::TOKEN_AMP_EQ || op.type == TokenType::TOKEN_PIPE_EQ) {
             mut *ExprNode rhs = parse_expr(p, prec);
-            mut TokenType base_op = TOKEN_PLUS;
-            if (op.type == TOKEN_PLUS_EQ)
-                base_op = TOKEN_PLUS;
-            else if (op.type == TOKEN_MINUS_EQ)
-                base_op = TOKEN_MINUS;
-            else if (op.type == TOKEN_STAR_EQ)
-                base_op = TOKEN_STAR;
-            else if (op.type == TOKEN_SLASH_EQ)
-                base_op = TOKEN_SLASH;
-            else if (op.type == TOKEN_AMP_EQ)
-                base_op = TOKEN_AMP;
-            else if (op.type == TOKEN_PIPE_EQ)
-                base_op = TOKEN_PIPE;
+            mut TokenType base_op = TokenType::TOKEN_PLUS;
+            if (op.type == TokenType::TOKEN_PLUS_EQ)
+                base_op = TokenType::TOKEN_PLUS;
+            else if (op.type == TokenType::TOKEN_MINUS_EQ)
+                base_op = TokenType::TOKEN_MINUS;
+            else if (op.type == TokenType::TOKEN_STAR_EQ)
+                base_op = TokenType::TOKEN_STAR;
+            else if (op.type == TokenType::TOKEN_SLASH_EQ)
+                base_op = TokenType::TOKEN_SLASH;
+            else if (op.type == TokenType::TOKEN_AMP_EQ)
+                base_op = TokenType::TOKEN_AMP;
+            else if (op.type == TokenType::TOKEN_PIPE_EQ)
+                base_op = TokenType::TOKEN_PIPE;
 
             *ExprNode bin = make_binary(p, left, rhs, get_op_from_token(base_op));
-            mut *ExprNode e = make_expr_node(p, EXPR_ASSIGN, left.line, left.column, left.length);
+            mut *ExprNode e = make_expr_node(p, ExprKind::EXPR_ASSIGN, left.line, left.column, left.length);
             e.target = left;
             e.value = bin;
             return e;
         }
 
-        if (op.type == TOKEN_SHL || op.type == TOKEN_SHR) {
+        if (op.type == TokenType::TOKEN_SHL || op.type == TokenType::TOKEN_SHR) {
             *ExprNode right = parse_expr(p, prec + 1);
-            left = make_shift(p, left, right, op.type == TOKEN_SHL);
+            left = make_shift(p, left, right, op.type == TokenType::TOKEN_SHL);
             continue;
         }
 
@@ -926,30 +948,30 @@ bool looks_like_generic_args(mut *Parser p) {
 
 *StmtNode parse_var_decl(mut *Parser p) {
     mut *StmtNode s = alloc_stmt(p.arena);
-    s.kind = STMT_VAR;
-    s.var_mut = match(p, TOKEN_MUT);
+    s.kind = StmtKind::STMT_VAR;
+    s.var_mut = match(p, TokenType::TOKEN_MUT);
     s.var_type = parse_type(p, false, p.current_type_params);
-    Token name = expect(p, TOKEN_IDENT, "Expected variable name");
+    Token name = expect(p, TokenType::TOKEN_IDENT, "Expected variable name");
     s.var_name = name.text;
     s.var_value = nullptr;
-    if (match(p, TOKEN_EQ)) {
+    if (match(p, TokenType::TOKEN_EQ)) {
         s.var_value = parse_expr(p, 0);
     }
-    expect(p, TOKEN_SEMICOLON, "Expected ';' after declaration");
+    expect(p, TokenType::TOKEN_SEMICOLON, "Expected ';' after declaration");
     return s;
 }
 
 void parse_func_args(mut *Parser p, mut *FuncNode fn, *StrNode type_params) {
-    if (check(p, TOKEN_RPAREN))
+    if (check(p, TokenType::TOKEN_RPAREN))
         return;
     while (true) {
         mut *ArgNode arg = alloc_arg(p.arena);
-        arg.is_mut = match(p, TOKEN_MUT);
+        arg.is_mut = match(p, TokenType::TOKEN_MUT);
         arg.type = parse_type(p, true, type_params);
-        Token name = expect(p, TOKEN_IDENT, "Expected argument name");
+        Token name = expect(p, TokenType::TOKEN_IDENT, "Expected argument name");
         arg.name = name.text;
         func_args_append(fn, arg);
-        if (!match(p, TOKEN_COMMA))
+        if (!match(p, TokenType::TOKEN_COMMA))
             break;
     }
 }
@@ -964,19 +986,19 @@ void parse_func_args(mut *Parser p, mut *FuncNode fn, *StrNode type_params) {
 
     ret.return_type = parse_type(p, false, p.current_type_params);
 
-    Token name = expect(p, TOKEN_IDENT, "Expected function name");
+    Token name = expect(p, TokenType::TOKEN_IDENT, "Expected function name");
     ret.name = name.text;
 
     mut *StrNode own_params = nullptr;
-    if (match(p, TOKEN_LT)) {
+    if (match(p, TokenType::TOKEN_LT)) {
         while (true) {
-            Token param = expect(p, TOKEN_IDENT, "Expected type parameter name");
+            Token param = expect(p, TokenType::TOKEN_IDENT, "Expected type parameter name");
             own_params = param_push_front(own_params, param.text, p.arena);
-            if (!match(p, TOKEN_COMMA))
+            if (!match(p, TokenType::TOKEN_COMMA))
                 break;
         }
         if (!match_closing_angle(p))
-            expect(p, TOKEN_GT, "Expected '>' after type parameters");
+            expect(p, TokenType::TOKEN_GT, "Expected '>' after type parameters");
     }
 
     if (own_params != nullptr) {
@@ -1004,16 +1026,16 @@ void parse_func_args(mut *Parser p, mut *FuncNode fn, *StrNode type_params) {
     mut *StrNode saved = p.current_type_params;
     p.current_type_params = eff_params;
 
-    expect(p, TOKEN_LPAREN, "Expected '('");
+    expect(p, TokenType::TOKEN_LPAREN, "Expected '('");
     parse_func_args(p, ret, p.current_type_params);
-    expect(p, TOKEN_RPAREN, "Expected ')'");
+    expect(p, TokenType::TOKEN_RPAREN, "Expected ')'");
 
-    if (check(p, TOKEN_LBRACE)) {
+    if (check(p, TokenType::TOKEN_LBRACE)) {
         *BlockNode blk = parse_block(p);
         ret.body = as_vp(blk);
         ret.has_body = true;
     } else {
-        expect(p, TOKEN_SEMICOLON, "Expected ';' after function declaration");
+        expect(p, TokenType::TOKEN_SEMICOLON, "Expected ';' after function declaration");
     }
 
     p.current_type_params = saved;
@@ -1032,47 +1054,47 @@ bool attr_list_has(*AttrNode attrs, str name) {
 
 *StructNode parse_struct_decl(mut *Parser p) {
     mut *StructNode s = alloc_struct(p.arena);
-    s.name = expect(p, TOKEN_IDENT, "Expected struct name").text;
+    s.name = expect(p, TokenType::TOKEN_IDENT, "Expected struct name").text;
 
     mut *StrNode struct_type_params = nullptr;
 
-    if (match(p, TOKEN_LT)) {
+    if (match(p, TokenType::TOKEN_LT)) {
         while (true) {
-            Token param = expect(p, TOKEN_IDENT, "Expected type parameter name");
+            Token param = expect(p, TokenType::TOKEN_IDENT, "Expected type parameter name");
             mut *TypeNode tp = alloc_type(p.arena);
-            tp.kind = TYPE_STRUCT;
+            tp.kind = TypeKind::TYPE_STRUCT;
             tp.struct_name = param.text;
             struct_type_param_append(s, tp);
             struct_type_params = param_push_front(struct_type_params, param.text, p.arena);
-            if (!match(p, TOKEN_COMMA))
+            if (!match(p, TokenType::TOKEN_COMMA))
                 break;
         }
         if (!match_closing_angle(p))
-            expect(p, TOKEN_GT, "Expected '>' after type parameters");
+            expect(p, TokenType::TOKEN_GT, "Expected '>' after type parameters");
     }
 
-    expect(p, TOKEN_LBRACE, "Expected '{' after struct name");
+    expect(p, TokenType::TOKEN_LBRACE, "Expected '{' after struct name");
 
-    while (!check(p, TOKEN_RBRACE) && !check(p, TOKEN_EOF)) {
+    while (!check(p, TokenType::TOKEN_RBRACE) && !check(p, TokenType::TOKEN_EOF)) {
         mut *AttrList attrs = parse_attributes(p);
 
         DeclKind dk = declaration_kind(p);
-        if (dk == DECL_VAR) {
+        if (dk == DeclKind::DECL_VAR) {
             mut *StructMember m = alloc_member(p.arena);
             m.is_method = false;
             m.field_attrs = attrs.head;
-            m.field_mut = match(p, TOKEN_MUT);
+            m.field_mut = match(p, TokenType::TOKEN_MUT);
             m.field_private = attr_list_has(attrs.head, "private");
             m.field_type = parse_type(p, false, struct_type_params);
-            Token field_name = expect(p, TOKEN_IDENT, "Expected field name");
+            Token field_name = expect(p, TokenType::TOKEN_IDENT, "Expected field name");
             m.field_name = field_name.text;
             m.field_default = nullptr;
-            if (match(p, TOKEN_EQ)) {
+            if (match(p, TokenType::TOKEN_EQ)) {
                 m.field_default = parse_expr(p, 0);
             }
-            expect(p, TOKEN_SEMICOLON, "Expected ';' after field");
+            expect(p, TokenType::TOKEN_SEMICOLON, "Expected ';' after field");
             member_push(s, m);
-        } else if (dk == DECL_FUNC) {
+        } else if (dk == DeclKind::DECL_FUNC) {
             mut *FuncNode fn = parse_func(p, false, s.name, struct_type_params);
             fn.attrs = attrs.head;
             fn.is_private = attr_list_has(attrs.head, "private");
@@ -1086,21 +1108,21 @@ bool attr_list_has(*AttrNode attrs, str name) {
         }
     }
 
-    expect(p, TOKEN_RBRACE, "Expected '}' after struct body");
-    expect(p, TOKEN_SEMICOLON, "Expected ';' after struct body");
+    expect(p, TokenType::TOKEN_RBRACE, "Expected '}' after struct body");
+    expect(p, TokenType::TOKEN_SEMICOLON, "Expected ';' after struct body");
     return s;
 }
 
 *AttrList parse_attributes(mut *Parser p) {
     mut *AttrList list = alloc_attr_list(p.arena);
-    while (check(p, TOKEN_AT)) {
+    while (check(p, TokenType::TOKEN_AT)) {
         advance(p);
         mut *AttrNode a = alloc_attr(p.arena);
-        a.name = expect(p, TOKEN_IDENT, "Expected attribute name").text;
-        if (match(p, TOKEN_LPAREN)) {
+        a.name = expect(p, TokenType::TOKEN_IDENT, "Expected attribute name").text;
+        if (match(p, TokenType::TOKEN_LPAREN)) {
             mut *ExprNode arg_head = nullptr;
             mut *ExprNode arg_tail = nullptr;
-            while (!check(p, TOKEN_RPAREN) && !check(p, TOKEN_EOF)) {
+            while (!check(p, TokenType::TOKEN_RPAREN) && !check(p, TokenType::TOKEN_EOF)) {
                 *ExprNode arg = parse_expr(p, 0);
                 if (arg_head == nullptr) {
                     arg_head = arg;
@@ -1109,11 +1131,11 @@ bool attr_list_has(*AttrNode attrs, str name) {
                     arg_tail.next = arg;
                     arg_tail = arg;
                 }
-                if (!check(p, TOKEN_RPAREN)) {
-                    expect(p, TOKEN_COMMA, "Expected ',' after attribute argument");
+                if (!check(p, TokenType::TOKEN_RPAREN)) {
+                    expect(p, TokenType::TOKEN_COMMA, "Expected ',' after attribute argument");
                 }
             }
-            expect(p, TOKEN_RPAREN, "Expected ')' after attribute arguments");
+            expect(p, TokenType::TOKEN_RPAREN, "Expected ')' after attribute arguments");
             a.arg_head = arg_head;
             a.arg_tail = arg_tail;
         }
@@ -1124,15 +1146,15 @@ bool attr_list_has(*AttrNode attrs, str name) {
 
 *StmtNode parse_if(mut *Parser p) {
     mut *StmtNode s = alloc_stmt(p.arena);
-    s.kind = STMT_IF;
-    expect(p, TOKEN_LPAREN, "Expected '('");
+    s.kind = StmtKind::STMT_IF;
+    expect(p, TokenType::TOKEN_LPAREN, "Expected '('");
     s.cond = parse_expr(p, 0);
-    expect(p, TOKEN_RPAREN, "Expected ')'");
+    expect(p, TokenType::TOKEN_RPAREN, "Expected ')'");
     s.then_blk = as_vp(parse_statement_body(p));
     s.else_if = nullptr;
     s.else_blk = nullptr;
-    if (match(p, TOKEN_ELSE)) {
-        if (check(p, TOKEN_IF)) {
+    if (match(p, TokenType::TOKEN_ELSE)) {
+        if (check(p, TokenType::TOKEN_IF)) {
             advance(p);
             s.else_if = parse_else_if(p);
         } else {
@@ -1144,15 +1166,15 @@ bool attr_list_has(*AttrNode attrs, str name) {
 
 *StmtNode parse_else_if(mut *Parser p) {
     mut *StmtNode s = alloc_stmt(p.arena);
-    s.kind = STMT_IF;
-    expect(p, TOKEN_LPAREN, "Expected '('");
+    s.kind = StmtKind::STMT_IF;
+    expect(p, TokenType::TOKEN_LPAREN, "Expected '('");
     s.cond = parse_expr(p, 0);
-    expect(p, TOKEN_RPAREN, "Expected ')'");
+    expect(p, TokenType::TOKEN_RPAREN, "Expected ')'");
     s.then_blk = as_vp(parse_statement_body(p));
     s.else_blk = nullptr;
     s.else_next = nullptr;
-    if (match(p, TOKEN_ELSE)) {
-        if (check(p, TOKEN_IF)) {
+    if (match(p, TokenType::TOKEN_ELSE)) {
+        if (check(p, TokenType::TOKEN_IF)) {
             advance(p);
             s.else_next = parse_else_if(p);
         } else {
@@ -1164,48 +1186,48 @@ bool attr_list_has(*AttrNode attrs, str name) {
 
 *StmtNode parse_while(mut *Parser p) {
     mut *StmtNode s = alloc_stmt(p.arena);
-    s.kind = STMT_WHILE;
-    expect(p, TOKEN_LPAREN, "Expected '('");
+    s.kind = StmtKind::STMT_WHILE;
+    expect(p, TokenType::TOKEN_LPAREN, "Expected '('");
     s.cond = parse_expr(p, 0);
-    expect(p, TOKEN_RPAREN, "Expected ')'");
+    expect(p, TokenType::TOKEN_RPAREN, "Expected ')'");
     s.block = as_vp(parse_statement_body(p));
     return s;
 }
 
 *StmtNode parse_for(mut *Parser p) {
     mut *StmtNode for_loc = alloc_stmt(p.arena);
-    for_loc.kind = STMT_BLOCK;
+    for_loc.kind = StmtKind::STMT_BLOCK;
     for_loc.line = p.previous.loc.line;
     for_loc.column = p.previous.loc.column;
     for_loc.length = p.previous.loc.length;
 
-    expect(p, TOKEN_LPAREN, "Expected '(' after for");
+    expect(p, TokenType::TOKEN_LPAREN, "Expected '(' after for");
 
     mut *StmtNode init_stmt = nullptr;
-    if (!check(p, TOKEN_SEMICOLON)) {
-        if (declaration_kind(p) == DECL_VAR) {
+    if (!check(p, TokenType::TOKEN_SEMICOLON)) {
+        if (declaration_kind(p) == DeclKind::DECL_VAR) {
             init_stmt = parse_var_decl(p);
         } else {
             init_stmt = alloc_stmt(p.arena);
-            init_stmt.kind = STMT_EXPR;
+            init_stmt.kind = StmtKind::STMT_EXPR;
             init_stmt.expr = parse_expr(p, 0);
-            expect(p, TOKEN_SEMICOLON, "Expected ';' after for initializer");
+            expect(p, TokenType::TOKEN_SEMICOLON, "Expected ';' after for initializer");
         }
     } else {
-        expect(p, TOKEN_SEMICOLON, "Expected ';' after for initializer");
+        expect(p, TokenType::TOKEN_SEMICOLON, "Expected ';' after for initializer");
     }
 
     mut *ExprNode cond = nullptr;
-    if (!check(p, TOKEN_SEMICOLON)) {
+    if (!check(p, TokenType::TOKEN_SEMICOLON)) {
         cond = parse_expr(p, 0);
     }
-    expect(p, TOKEN_SEMICOLON, "Expected ';' after for condition");
+    expect(p, TokenType::TOKEN_SEMICOLON, "Expected ';' after for condition");
 
     mut *ExprNode step = nullptr;
-    if (!check(p, TOKEN_RPAREN)) {
+    if (!check(p, TokenType::TOKEN_RPAREN)) {
         step = parse_expr(p, 0);
     }
-    expect(p, TOKEN_RPAREN, "Expected ')' after for clauses");
+    expect(p, TokenType::TOKEN_RPAREN, "Expected ')' after for clauses");
 
     mut *BlockNode body = parse_statement_body(p);
 
@@ -1215,7 +1237,7 @@ bool attr_list_has(*AttrNode attrs, str name) {
     }
 
     mut *StmtNode while_node = alloc_stmt(p.arena);
-    while_node.kind = STMT_WHILE;
+    while_node.kind = StmtKind::STMT_WHILE;
     while_node.cond = cond;
     while_node.block = as_vp(body);
     while_node.for_step = step;
@@ -1227,59 +1249,59 @@ bool attr_list_has(*AttrNode attrs, str name) {
 
 *StmtNode parse_switch(mut *Parser p) {
     mut *StmtNode swit = alloc_stmt(p.arena);
-    swit.kind = STMT_SWITCH;
+    swit.kind = StmtKind::STMT_SWITCH;
     swit.line = p.previous.loc.line;
     swit.column = p.previous.loc.column;
     swit.length = p.previous.loc.length;
 
-    expect(p, TOKEN_LPAREN, "Expected '(' after switch");
+    expect(p, TokenType::TOKEN_LPAREN, "Expected '(' after switch");
     swit.expr = parse_expr(p, 0);
-    expect(p, TOKEN_RPAREN, "Expected ')'");
+    expect(p, TokenType::TOKEN_RPAREN, "Expected ')'");
 
-    expect(p, TOKEN_LBRACE, "Expected '{' after switch condition");
+    expect(p, TokenType::TOKEN_LBRACE, "Expected '{' after switch condition");
 
-    while (!check(p, TOKEN_RBRACE) && !check(p, TOKEN_EOF)) {
-        if (match(p, TOKEN_CASE)) {
+    while (!check(p, TokenType::TOKEN_RBRACE) && !check(p, TokenType::TOKEN_EOF)) {
+        if (match(p, TokenType::TOKEN_CASE)) {
             mut *SwitchCase cs = alloc_case(p.arena);
             while (true) {
                 case_values_append(cs, parse_expr(p, 0));
-                expect(p, TOKEN_COLON, "Expected ':' after case value");
-                if (!check(p, TOKEN_CASE))
+                expect(p, TokenType::TOKEN_COLON, "Expected ':' after case value");
+                if (!check(p, TokenType::TOKEN_CASE))
                     break;
                 advance(p);
             }
             cs.body = as_vp(parse_statement_body(p));
             switch_case_push(swit, cs);
-        } else if (match(p, TOKEN_DEFAULT)) {
+        } else if (match(p, TokenType::TOKEN_DEFAULT)) {
             if (swit.default_blk != (0 as! *void)) {
                 error_at(p, p.previous, "Multiple 'default' blocks in switch");
             }
-            expect(p, TOKEN_COLON, "Expected ':' after default");
+            expect(p, TokenType::TOKEN_COLON, "Expected ':' after default");
             swit.default_blk = as_vp(parse_statement_body(p));
         } else {
             error_at(p, p.current, "Expected 'case' or 'default' in switch body");
-            while (!check(p, TOKEN_EOF) && !check(p, TOKEN_CASE) &&
-                   !check(p, TOKEN_DEFAULT) && !check(p, TOKEN_RBRACE)) {
+            while (!check(p, TokenType::TOKEN_EOF) && !check(p, TokenType::TOKEN_CASE) &&
+                   !check(p, TokenType::TOKEN_DEFAULT) && !check(p, TokenType::TOKEN_RBRACE)) {
                 advance(p);
             }
         }
     }
 
-    expect(p, TOKEN_RBRACE, "Expected '}' after switch body");
+    expect(p, TokenType::TOKEN_RBRACE, "Expected '}' after switch body");
     return swit;
 }
 
 *StmtNode parse_return(mut *Parser p) {
     mut *StmtNode s = alloc_stmt(p.arena);
-    s.kind = STMT_RETURN;
+    s.kind = StmtKind::STMT_RETURN;
     s.line = p.previous.loc.line;
     s.column = p.previous.loc.column;
     s.length = p.previous.loc.length;
     s.expr = nullptr;
-    if (!check(p, TOKEN_SEMICOLON)) {
+    if (!check(p, TokenType::TOKEN_SEMICOLON)) {
         s.expr = parse_expr(p, 0);
     }
-    expect(p, TOKEN_SEMICOLON, "Expected ';'");
+    expect(p, TokenType::TOKEN_SEMICOLON, "Expected ';'");
     return s;
 }
 
@@ -1287,19 +1309,19 @@ bool attr_list_has(*AttrNode attrs, str name) {
 // list starting at `i`. Returns the index after the closing '>', or none if
 // the list runs into EOF or ';' (malformed).
 option<i32> skip_generic_args(mut *Parser p, mut i32 i) {
-    if (at_token(p, i).type != TOKEN_LT)
+    if (at_token(p, i).type != TokenType::TOKEN_LT)
         return option_some<i32>(i);
     mut i32 depth = 1;
     i++;
     while (depth > 0) {
         Token p2 = at_token(p, i);
-        if (p2.type == TOKEN_LT)
+        if (p2.type == TokenType::TOKEN_LT)
             depth++;
-        else if (p2.type == TOKEN_GT)
+        else if (p2.type == TokenType::TOKEN_GT)
             depth--;
-        else if (p2.type == TOKEN_SHR)
+        else if (p2.type == TokenType::TOKEN_SHR)
             depth = depth - 2;
-        else if (p2.type == TOKEN_EOF || p2.type == TOKEN_SEMICOLON)
+        else if (p2.type == TokenType::TOKEN_EOF || p2.type == TokenType::TOKEN_SEMICOLON)
             return option_none<i32>();
         i++;
     }
@@ -1308,128 +1330,128 @@ option<i32> skip_generic_args(mut *Parser p, mut i32 i) {
 
 DeclKind declaration_kind(mut *Parser p) {
     mut i32 i = 0;
-    if (at_token(p, i).type == TOKEN_MUT)
+    if (at_token(p, i).type == TokenType::TOKEN_MUT)
         i++;
 
-    while (at_token(p, i).type == TOKEN_STAR || at_token(p, i).type == TOKEN_AMP)
+    while (at_token(p, i).type == TokenType::TOKEN_STAR || at_token(p, i).type == TokenType::TOKEN_AMP)
         i++;
 
     Token t = at_token(p, i);
     if (t.is_type()) {
         i++;
-    } else if (t.type == TOKEN_IDENT) {
+    } else if (t.type == TokenType::TOKEN_IDENT) {
         i++;
-        while (at_token(p, i).type == TOKEN_COLON_COLON) {
-            if (at_token(p, i + 1).type != TOKEN_IDENT)
-                return DECL_NONE;
+        while (at_token(p, i).type == TokenType::TOKEN_COLON_COLON) {
+            if (at_token(p, i + 1).type != TokenType::TOKEN_IDENT)
+                return DeclKind::DECL_NONE;
             i += 2;
         }
         option<i32> after = skip_generic_args(p, i);
         if (after.is_none())
-            return DECL_NONE;
+            return DeclKind::DECL_NONE;
         i = after.unwrap();
     } else {
-        return DECL_NONE;
+        return DeclKind::DECL_NONE;
     }
 
-    if (at_token(p, i).type != TOKEN_IDENT)
-        return DECL_NONE;
+    if (at_token(p, i).type != TokenType::TOKEN_IDENT)
+        return DeclKind::DECL_NONE;
     i++;
 
     option<i32> after2 = skip_generic_args(p, i);
     if (after2.is_none())
-        return DECL_NONE;
+        return DeclKind::DECL_NONE;
     i = after2.unwrap();
 
-    if (at_token(p, i).type == TOKEN_LPAREN) {
-        return DECL_FUNC;
+    if (at_token(p, i).type == TokenType::TOKEN_LPAREN) {
+        return DeclKind::DECL_FUNC;
     }
-    return DECL_VAR;
+    return DeclKind::DECL_VAR;
 }
 
 *StmtNode parse_namespace_stmt(mut *Parser p) {
     mut *StmtNode s = alloc_stmt(p.arena);
-    s.kind = STMT_NAMESPACE;
-    s.block_name = expect(p, TOKEN_IDENT, "Expected namespace name").text;
+    s.kind = StmtKind::STMT_NAMESPACE;
+    s.block_name = expect(p, TokenType::TOKEN_IDENT, "Expected namespace name").text;
     s.block = as_vp(parse_block(p));
     return s;
 }
 
 *StmtNode parse_region(mut *Parser p) {
     mut *StmtNode s = alloc_stmt(p.arena);
-    s.kind = STMT_REGION;
-    s.block_name = expect(p, TOKEN_IDENT, "Expected region name").text;
+    s.kind = StmtKind::STMT_REGION;
+    s.block_name = expect(p, TokenType::TOKEN_IDENT, "Expected region name").text;
     s.block = as_vp(parse_block(p));
     return s;
 }
 
 *StmtNode parse_module_decl(mut *Parser p) {
     mut *StmtNode s = alloc_stmt(p.arena);
-    s.kind = STMT_MODULE;
-    s.module_name = expect(p, TOKEN_STRING, "Expected module name").text;
-    expect(p, TOKEN_SEMICOLON, "Expected ';' after module");
+    s.kind = StmtKind::STMT_MODULE;
+    s.module_name = expect(p, TokenType::TOKEN_STRING, "Expected module name").text;
+    expect(p, TokenType::TOKEN_SEMICOLON, "Expected ';' after module");
     return s;
 }
 
 *StmtNode parse_load(mut *Parser p) {
     mut *StmtNode s = alloc_stmt(p.arena);
-    s.kind = STMT_LOAD;
-    s.module_name = expect(p, TOKEN_STRING, "Expected module").text;
-    expect(p, TOKEN_SEMICOLON, "Expected ';' after load");
+    s.kind = StmtKind::STMT_LOAD;
+    s.module_name = expect(p, TokenType::TOKEN_STRING, "Expected module").text;
+    expect(p, TokenType::TOKEN_SEMICOLON, "Expected ';' after load");
     return s;
 }
 
 *StmtNode parse_using(mut *Parser p) {
     mut *StmtNode s = alloc_stmt(p.arena);
-    s.kind = STMT_USING;
+    s.kind = StmtKind::STMT_USING;
 
-    Token first = expect(p, TOKEN_IDENT, "Expected identifier after using");
+    Token first = expect(p, TokenType::TOKEN_IDENT, "Expected identifier after using");
     mut *u8 span_start = first.text.data;
     mut u64 total_len = first.text.len();
-    while (match(p, TOKEN_COLON_COLON)) {
-        Token part = expect(p, TOKEN_IDENT, "Expected identifier after ::");
+    while (match(p, TokenType::TOKEN_COLON_COLON)) {
+        Token part = expect(p, TokenType::TOKEN_IDENT, "Expected identifier after ::");
         total_len = total_len + 2 + part.text.len();
     }
     s.using_path = slice_make<u8>(span_start, total_len);
 
-    expect(p, TOKEN_SEMICOLON, "Expected ';' after using");
+    expect(p, TokenType::TOKEN_SEMICOLON, "Expected ';' after using");
     return s;
 }
 
 *EnumNode parse_enum_decl(mut *Parser p) {
     mut *EnumNode e = alloc_enum(p.arena);
-    e.name = expect(p, TOKEN_IDENT, "Expected enum name").text;
-    expect(p, TOKEN_LBRACE, "Expected '{' after enum name");
+    e.name = expect(p, TokenType::TOKEN_IDENT, "Expected enum name").text;
+    expect(p, TokenType::TOKEN_LBRACE, "Expected '{' after enum name");
 
-    while (!check(p, TOKEN_RBRACE) && !check(p, TOKEN_EOF)) {
-        Token name = expect(p, TOKEN_IDENT, "Expected variant name");
+    while (!check(p, TokenType::TOKEN_RBRACE) && !check(p, TokenType::TOKEN_EOF)) {
+        Token name = expect(p, TokenType::TOKEN_IDENT, "Expected variant name");
         mut *StrNode v = alloc_str(p.arena);
         v.value = name.text;
         enum_variant_push(e, v);
 
-        if (!check(p, TOKEN_RBRACE)) {
-            expect(p, TOKEN_COMMA, "Expected ',' after variant");
+        if (!check(p, TokenType::TOKEN_RBRACE)) {
+            expect(p, TokenType::TOKEN_COMMA, "Expected ',' after variant");
         }
     }
 
-    expect(p, TOKEN_RBRACE, "Expected '}' after enum body");
-    expect(p, TOKEN_SEMICOLON, "Expected ';' after enum body");
+    expect(p, TokenType::TOKEN_RBRACE, "Expected '}' after enum body");
+    expect(p, TokenType::TOKEN_SEMICOLON, "Expected ';' after enum body");
     return e;
 }
 
 *BlockNode parse_block(mut *Parser p) {
     mut *BlockNode block = alloc_block(p.arena);
-    if (!check(p, TOKEN_LBRACE)) {
+    if (!check(p, TokenType::TOKEN_LBRACE)) {
         error_at(p, p.current, "Expected '{'");
         return block;
     }
     advance(p);
 
-    while (!check(p, TOKEN_RBRACE) && !check(p, TOKEN_EOF)) {
+    while (!check(p, TokenType::TOKEN_RBRACE) && !check(p, TokenType::TOKEN_EOF)) {
         block_push(block, parse_statement(p));
     }
 
-    if (!check(p, TOKEN_RBRACE)) {
+    if (!check(p, TokenType::TOKEN_RBRACE)) {
         error_at(p, p.current, "Expected '}'");
         return block;
     }
@@ -1440,12 +1462,12 @@ DeclKind declaration_kind(mut *Parser p) {
 
 *BlockNode parse_statement_body(mut *Parser p) {
     mut *BlockNode block = alloc_block(p.arena);
-    if (check(p, TOKEN_LBRACE)) {
+    if (check(p, TokenType::TOKEN_LBRACE)) {
         advance(p);
-        while (!check(p, TOKEN_RBRACE) && !check(p, TOKEN_EOF)) {
+        while (!check(p, TokenType::TOKEN_RBRACE) && !check(p, TokenType::TOKEN_EOF)) {
             block_push(block, parse_statement(p));
         }
-        expect(p, TOKEN_RBRACE, "Expected '}'");
+        expect(p, TokenType::TOKEN_RBRACE, "Expected '}'");
         return block;
     }
     block_push(block, parse_statement(p));
@@ -1454,140 +1476,140 @@ DeclKind declaration_kind(mut *Parser p) {
 
 *StmtNode parse_statement(mut *Parser p) {
     mut *AttrList attrs = alloc_attr_list(p.arena);
-    if (check(p, TOKEN_AT)) {
+    if (check(p, TokenType::TOKEN_AT)) {
         attrs = parse_attributes(p);
     }
     switch (p.current.type) {
-        case TOKEN_RETURN: {
+        case TokenType::TOKEN_RETURN: {
             advance(p);
             mut *StmtNode s = parse_return(p);
             s.attrs = attrs.head;
             return s;
         }
-        case TOKEN_BREAK: {
+        case TokenType::TOKEN_BREAK: {
             advance(p);
             mut *StmtNode s = alloc_stmt(p.arena);
-            s.kind = STMT_BREAK;
+            s.kind = StmtKind::STMT_BREAK;
             s.line = p.previous.loc.line;
             s.column = p.previous.loc.column;
             s.length = p.previous.loc.length;
             s.attrs = attrs.head;
-            expect(p, TOKEN_SEMICOLON, "Expected ';' after break");
+            expect(p, TokenType::TOKEN_SEMICOLON, "Expected ';' after break");
             return s;
         }
-        case TOKEN_CONTINUE: {
+        case TokenType::TOKEN_CONTINUE: {
             advance(p);
             mut *StmtNode s = alloc_stmt(p.arena);
-            s.kind = STMT_CONTINUE;
+            s.kind = StmtKind::STMT_CONTINUE;
             s.line = p.previous.loc.line;
             s.column = p.previous.loc.column;
             s.length = p.previous.loc.length;
             s.attrs = attrs.head;
-            expect(p, TOKEN_SEMICOLON, "Expected ';' after continue");
+            expect(p, TokenType::TOKEN_SEMICOLON, "Expected ';' after continue");
             return s;
         }
-        case TOKEN_IF: {
+        case TokenType::TOKEN_IF: {
             advance(p);
             mut *StmtNode s = parse_if(p);
             s.attrs = attrs.head;
             return s;
         }
-        case TOKEN_SWITCH: {
+        case TokenType::TOKEN_SWITCH: {
             advance(p);
             mut *StmtNode s = parse_switch(p);
             s.attrs = attrs.head;
             return s;
         }
-        case TOKEN_WHILE: {
+        case TokenType::TOKEN_WHILE: {
             advance(p);
             mut *StmtNode s = parse_while(p);
             s.attrs = attrs.head;
             return s;
         }
-        case TOKEN_FOR: {
+        case TokenType::TOKEN_FOR: {
             advance(p);
             mut *StmtNode s = parse_for(p);
             s.attrs = attrs.head;
             return s;
         }
-        case TOKEN_EXTERN: {
+        case TokenType::TOKEN_EXTERN: {
             advance(p);
             mut *FuncNode fn = parse_func(p, true, slice_empty<u8>(), p.current_type_params);
             fn.attrs = attrs.head;
             mut *StmtNode s = alloc_stmt(p.arena);
-            s.kind = STMT_FUNC;
+            s.kind = StmtKind::STMT_FUNC;
             s.func_node = fn;
             return s;
         }
-        case TOKEN_STRUCT: {
+        case TokenType::TOKEN_STRUCT: {
             advance(p);
             mut *StructNode sd = parse_struct_decl(p);
             mut *StmtNode s = alloc_stmt(p.arena);
-            s.kind = STMT_STRUCT;
+            s.kind = StmtKind::STMT_STRUCT;
             s.struct_node = sd;
             s.attrs = attrs.head;
             return s;
         }
-        case TOKEN_NAMESPACE: {
+        case TokenType::TOKEN_NAMESPACE: {
             advance(p);
             mut *StmtNode s = parse_namespace_stmt(p);
             s.attrs = attrs.head;
             return s;
         }
-        case TOKEN_MODULE: {
+        case TokenType::TOKEN_MODULE: {
             advance(p);
             mut *StmtNode s = parse_module_decl(p);
             s.attrs = attrs.head;
             return s;
         }
-        case TOKEN_LOAD: {
+        case TokenType::TOKEN_LOAD: {
             advance(p);
             mut *StmtNode s = parse_load(p);
             s.attrs = attrs.head;
             return s;
         }
-        case TOKEN_USING: {
+        case TokenType::TOKEN_USING: {
             advance(p);
             mut *StmtNode s = parse_using(p);
             s.attrs = attrs.head;
             return s;
         }
-        case TOKEN_REGION: {
+        case TokenType::TOKEN_REGION: {
             advance(p);
             mut *StmtNode s = parse_region(p);
             s.attrs = attrs.head;
             return s;
         }
-        case TOKEN_ENUM: {
+        case TokenType::TOKEN_ENUM: {
             advance(p);
             mut *EnumNode ed = parse_enum_decl(p);
             mut *StmtNode s = alloc_stmt(p.arena);
-            s.kind = STMT_ENUM;
+            s.kind = StmtKind::STMT_ENUM;
             s.enum_node = ed;
             s.attrs = attrs.head;
             return s;
         }
         default: {
             DeclKind dk = declaration_kind(p);
-            if (dk == DECL_FUNC) {
+            if (dk == DeclKind::DECL_FUNC) {
                 mut *FuncNode fn = parse_func(p, false, slice_empty<u8>(), p.current_type_params);
                 fn.attrs = attrs.head;
                 mut *StmtNode s = alloc_stmt(p.arena);
-                s.kind = STMT_FUNC;
+                s.kind = StmtKind::STMT_FUNC;
                 s.func_node = fn;
                 return s;
             }
-            if (dk == DECL_VAR) {
+            if (dk == DeclKind::DECL_VAR) {
                 mut *StmtNode s = parse_var_decl(p);
                 s.attrs = attrs.head;
                 return s;
             }
 
             mut *StmtNode s = alloc_stmt(p.arena);
-            s.kind = STMT_EXPR;
+            s.kind = StmtKind::STMT_EXPR;
             s.expr = parse_expr(p, 0);
             s.attrs = attrs.head;
-            expect(p, TOKEN_SEMICOLON, "Expected ';' after expression");
+            expect(p, TokenType::TOKEN_SEMICOLON, "Expected ';' after expression");
             return s;
         }
     }
@@ -1598,7 +1620,7 @@ DeclKind declaration_kind(mut *Parser p) {
 *ModuleBody parse(mut *Parser p) {
     mut *ModuleBody body = alloc_mod_body(p.arena);
 
-    while (!check(p, TOKEN_EOF)) {
+    while (!check(p, TokenType::TOKEN_EOF)) {
         mut *StmtNode stmt = parse_statement(p);
         module_push(body, stmt);
     }

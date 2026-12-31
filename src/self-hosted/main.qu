@@ -1,8 +1,13 @@
 load "std::io";
-using std::io;
-
 load "std::arena";
 using std::arena;
+
+load "std::heap";
+load "std::string";
+using std::string;
+
+load "std::streams::ifstream";
+using std::streams::ifstream;
 
 load "front::lexer";
 using front::lexer;
@@ -16,57 +21,75 @@ using front::token;
 load "front::ast";
 using front::ast;
 
-load "front::ast_serialize";
-using front::ast_serialize;
-
-@entry i32 main() {
-    Region r = _create(#(1048576 as u64));
- 
-    // Allocate the output buffer BEFORE parsing.
-    // Arena bump returns zeroed memory, so the buffer is pre-filled with NULs.
-    mut *u8 out_buf = r.bump(#(16384 as u64)) as! *u8;
-
-    // Read all of stdin, growing the buffer as needed.
-    mut u64 total = 0;
-    mut u64 cap = 4096;
-    mut *u8 buf = r.bump(cap) as! *u8;
-    mut i64 n = 0;
-
-    while (true) {
-        // Read into the free tail: the first `total` bytes are already filled.
-        n = sys_read(0, (((buf as! u64) + total) as! *u8) as! str, (cap - total) as i64);
-        if (n <= 0)
-            break;
-
-        total += (n as u64);
-        if (total >= cap) {
-            mut u64 new_cap = cap * 2;
-            mut *u8 new_buf = r.bump(new_cap) as! *u8;
-            for (mut u64 i = 0; i < total; i++) {
-                new_buf[i] = buf[i];
-            }
-            buf = new_buf;
-            cap = new_cap;
-        }
+i32 main(i32 argc, **char argv) {
+    if (argc < 2) {
+        std::io::eprint("usage: program <file.qu>");
+        return 1;
     }
 
-    if (total == 0)
+    Region r = std::arena::_create(#(1048576 as u64));
+
+    mut ifstream in;
+    if (!in.open(argv[1])) {
+        std::io::eprint("file not found\n");
         return 1;
+    }
+    mut u64 cap = 4096;
+    mut str buf = std::heap::heap_malloc(cap) as! str;
+    if (buf == (0 as! str)) {
+        in.close();
+        return 1;
+    }
+    mut u64 total = 0;
 
-    // buf is already null-terminated from arena bump (zeroed)
-    str src = buf as! str;
+    while (true) {
+        if (total + 1024 >= cap) {
+            cap = cap * 2;
+            buf = std::heap::heap_realloc(buf as! *void, cap) as! str;
+            if (buf == (0 as! str)) {
+                in.close();
+                return 1;
+            }
+        }
+        i64 n = in.read(((buf as! u64) + total) as! str, (cap - total - 1) as i64);
+        if (n <= 0)
+            break;
+        total += (n as u64);
+    }
+    in.close();
+    buf[total] = 0;
 
-    Lexer l = lexer_init(src);
-    Parser p = parser_init(l, r);
+    // The same lexing/parsing analysis as before.
+    Lexer l = lexer_init(buf);
+    Parser p = parser_init(l, &r);
     *ModuleBody body = parse(&p);
-    if (body == nullptr)
+    if (body == nullptr) {
+        std::heap::heap_free(buf as! *void);
         return 1;
+    }
 
-    mut BufWriter w;
-    w.buf = out_buf;
-    w.pos = 0;
-    w.cap = 16384;
+    mut i32 errors = 0;
+    mut *ErrorNode e = p.err_head;
+    while (e != nullptr) {
+        mut string msg = std::string::makestr_len(e.msg.data as! str, e.msg.len);
+        std::io::print(std::string::makestr(
+            "error at ")
+            .add(e.line as str)
+            .add(":")
+            .add(e.column as str)
+            .add(":")
+            .add(msg.cstr())
+            .cstr()
+        );
+        msg.free();
+        errors++;
+        e = e.next;
+    }
 
-    ser_module(&w, body);
+    std::io::print("statements: ");
+    std::io::println(body.count as str);
+    std::heap::heap_free(buf as! *void);
+    if (errors > 0)
+        return 1;
     return 0;
 }

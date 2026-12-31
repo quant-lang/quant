@@ -322,59 +322,59 @@ struct ModuleBody {
 
 /// Arena factories ///
 
-*ExprNode alloc_expr(Region arena) {
+*ExprNode alloc_expr(&Region arena) {
     return arena.bump(#sizeof(ExprNode)) as! *ExprNode;
 }
 
-*StmtNode alloc_stmt(Region arena) {
+*StmtNode alloc_stmt(&Region arena) {
     return arena.bump(#sizeof(StmtNode)) as! *StmtNode;
 }
 
-*TypeNode alloc_type(Region arena) {
+*TypeNode alloc_type(&Region arena) {
     return arena.bump(#sizeof(TypeNode)) as! *TypeNode;
 }
 
-*BlockNode alloc_block(Region arena) {
+*BlockNode alloc_block(&Region arena) {
     return arena.bump(#sizeof(BlockNode)) as! *BlockNode;
 }
 
-*AttrNode alloc_attr(Region arena) {
+*AttrNode alloc_attr(&Region arena) {
     return arena.bump(#sizeof(AttrNode)) as! *AttrNode;
 }
 
-*ArgNode alloc_arg(Region arena) {
+*ArgNode alloc_arg(&Region arena) {
     return arena.bump(#sizeof(ArgNode)) as! *ArgNode;
 }
 
-*FuncNode alloc_func(Region arena) {
+*FuncNode alloc_func(&Region arena) {
     return arena.bump(#sizeof(FuncNode)) as! *FuncNode;
 }
 
-*StructMember alloc_member(Region arena) {
+*StructMember alloc_member(&Region arena) {
     return arena.bump(#sizeof(StructMember)) as! *StructMember;
 }
 
-*StructNode alloc_struct(Region arena) {
+*StructNode alloc_struct(&Region arena) {
     return arena.bump(#sizeof(StructNode)) as! *StructNode;
 }
 
-*EnumNode alloc_enum(Region arena) {
+*EnumNode alloc_enum(&Region arena) {
     return arena.bump(#sizeof(EnumNode)) as! *EnumNode;
 }
 
-*StrNode alloc_str(Region arena) {
+*StrNode alloc_str(&Region arena) {
     return arena.bump(#sizeof(StrNode)) as! *StrNode;
 }
 
-*SwitchCase alloc_case(Region arena) {
+*SwitchCase alloc_case(&Region arena) {
     return arena.bump(#sizeof(SwitchCase)) as! *SwitchCase;
 }
 
-*AttrList alloc_attr_list(Region arena) {
+*AttrList alloc_attr_list(&Region arena) {
     return arena.bump(#sizeof(AttrList)) as! *AttrList;
 }
 
-*ModuleBody alloc_mod_body(Region arena) {
+*ModuleBody alloc_mod_body(&Region arena) {
     return arena.bump(#sizeof(ModuleBody)) as! *ModuleBody;
 }
 
@@ -470,7 +470,7 @@ void attr_list_push(mut *AttrList list, *AttrNode attr) {
     list.tail = attr;
 }
 
-*StrNode param_push_front(*StrNode head, slice<u8> name, Region arena) {
+*StrNode param_push_front(*StrNode head, slice<u8> name, &Region arena) {
     mut *StrNode n = alloc_str(arena);
     n.value = name;
     n.next = head;

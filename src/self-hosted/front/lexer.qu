@@ -1,6 +1,7 @@
 load "std::string";
 load "std::types";
 load "front::token";
+load "utils::logger";
 load "utils::ctype";
 load "utils::escape";
 module "front::lexer";
@@ -8,6 +9,7 @@ module "front::lexer";
 using std::string;
 using std::types;
 using front::token;
+using utils::logger;
 using utils::ctype;
 using utils::escape;
 
@@ -67,7 +69,7 @@ struct Lexer {
         return Token{ type, text, option_none<f64>(), option_none<u8>(), 0, sl };
     }
     Token make_number(){
-        mut Token tok = make_token(TOKEN_NUMBER);
+        mut Token tok = make_token(TokenType::TOKEN_NUMBER);
 
         mut f64 value = 0.0;
         mut f64 frac = 0.1;
@@ -131,87 +133,87 @@ struct Lexer {
         slice<u8> text = span(start, pos);
 
         if (slice_eq_str(text, "if"))
-            return make_token(TOKEN_IF);
+            return make_token(TokenType::TOKEN_IF);
         if (slice_eq_str(text, "else"))
-            return make_token(TOKEN_ELSE);
+            return make_token(TokenType::TOKEN_ELSE);
         if (slice_eq_str(text, "while"))
-            return make_token(TOKEN_WHILE);
+            return make_token(TokenType::TOKEN_WHILE);
         if (slice_eq_str(text, "for"))
-            return make_token(TOKEN_FOR);
+            return make_token(TokenType::TOKEN_FOR);
         if (slice_eq_str(text, "switch"))
-            return make_token(TOKEN_SWITCH);
+            return make_token(TokenType::TOKEN_SWITCH);
         if (slice_eq_str(text, "case"))
-            return make_token(TOKEN_CASE);
+            return make_token(TokenType::TOKEN_CASE);
         if (slice_eq_str(text, "default"))
-            return make_token(TOKEN_DEFAULT);
+            return make_token(TokenType::TOKEN_DEFAULT);
         if (slice_eq_str(text, "return"))
-            return make_token(TOKEN_RETURN);
+            return make_token(TokenType::TOKEN_RETURN);
         if (slice_eq_str(text, "break"))
-            return make_token(TOKEN_BREAK);
+            return make_token(TokenType::TOKEN_BREAK);
         if (slice_eq_str(text, "continue"))
-            return make_token(TOKEN_CONTINUE);
+            return make_token(TokenType::TOKEN_CONTINUE);
         if (slice_eq_str(text, "func"))
-            return make_token(TOKEN_FUNC);
+            return make_token(TokenType::TOKEN_FUNC);
 
         if (slice_eq_str(text, "mut"))
-            return make_token(TOKEN_MUT);
+            return make_token(TokenType::TOKEN_MUT);
         if (slice_eq_str(text, "struct"))
-            return make_token(TOKEN_STRUCT);
+            return make_token(TokenType::TOKEN_STRUCT);
         if (slice_eq_str(text, "namespace"))
-            return make_token(TOKEN_NAMESPACE);
+            return make_token(TokenType::TOKEN_NAMESPACE);
         if (slice_eq_str(text, "load"))
-            return make_token(TOKEN_LOAD);
+            return make_token(TokenType::TOKEN_LOAD);
         if (slice_eq_str(text, "using"))
-            return make_token(TOKEN_USING);
+            return make_token(TokenType::TOKEN_USING);
         if (slice_eq_str(text, "module"))
-            return make_token(TOKEN_MODULE);
+            return make_token(TokenType::TOKEN_MODULE);
         if (slice_eq_str(text, "extern"))
-            return make_token(TOKEN_EXTERN);
+            return make_token(TokenType::TOKEN_EXTERN);
 
         if (slice_eq_str(text, "void"))
-            return make_token(TOKEN_VOID);
+            return make_token(TokenType::TOKEN_VOID);
         if (slice_eq_str(text, "bool"))
-            return make_token(TOKEN_BOOL);
+            return make_token(TokenType::TOKEN_BOOL);
         if (slice_eq_str(text, "i8"))
-            return make_token(TOKEN_I8);
+            return make_token(TokenType::TOKEN_I8);
         if (slice_eq_str(text, "i16"))
-            return make_token(TOKEN_I16);
+            return make_token(TokenType::TOKEN_I16);
         if (slice_eq_str(text, "i32"))
-            return make_token(TOKEN_I32);
+            return make_token(TokenType::TOKEN_I32);
         if (slice_eq_str(text, "i64"))
-            return make_token(TOKEN_I64);
+            return make_token(TokenType::TOKEN_I64);
         if (slice_eq_str(text, "u8"))
-            return make_token(TOKEN_U8);
+            return make_token(TokenType::TOKEN_U8);
         if (slice_eq_str(text, "u16"))
-            return make_token(TOKEN_U16);
+            return make_token(TokenType::TOKEN_U16);
         if (slice_eq_str(text, "u32"))
-            return make_token(TOKEN_U32);
+            return make_token(TokenType::TOKEN_U32);
         if (slice_eq_str(text, "u64"))
-            return make_token(TOKEN_U64);
+            return make_token(TokenType::TOKEN_U64);
         if (slice_eq_str(text, "f32"))
-            return make_token(TOKEN_F32);
+            return make_token(TokenType::TOKEN_F32);
         if (slice_eq_str(text, "f64"))
-            return make_token(TOKEN_F64);
+            return make_token(TokenType::TOKEN_F64);
         if (slice_eq_str(text, "str"))
-            return make_token(TOKEN_STR_TYPE);
+            return make_token(TokenType::TOKEN_STR_TYPE);
         if (slice_eq_str(text, "char"))
-            return make_token(TOKEN_CHAR_TYPE);
+            return make_token(TokenType::TOKEN_CHAR_TYPE);
         if (slice_eq_str(text, "as"))
-            return make_token(TOKEN_AS);
+            return make_token(TokenType::TOKEN_AS);
         if (slice_eq_str(text, "sizeof"))
-            return make_token(TOKEN_SIZEOF);
+            return make_token(TokenType::TOKEN_SIZEOF);
         if (slice_eq_str(text, "region"))
-            return make_token(TOKEN_REGION);
+            return make_token(TokenType::TOKEN_REGION);
         if (slice_eq_str(text, "enum"))
-            return make_token(TOKEN_ENUM);
+            return make_token(TokenType::TOKEN_ENUM);
         if (slice_eq_str(text, "true"))
-            return make_token(TOKEN_TRUE);
+            return make_token(TokenType::TOKEN_TRUE);
         if (slice_eq_str(text, "false"))
-            return make_token(TOKEN_FALSE);
+            return make_token(TokenType::TOKEN_FALSE);
         if (slice_eq_str(text, "nullptr"))
-            return make_token(TOKEN_NULLPTR);
+            return make_token(TokenType::TOKEN_NULLPTR);
 
-        return make_token(TOKEN_IDENT);
+        return make_token(TokenType::TOKEN_IDENT);
     }
     Token string_literal(){
         while (peek() != '"' && !is_at_end()) {
@@ -228,7 +230,7 @@ struct Lexer {
             advance();
         }
         if (is_at_end()) {
-            return make_token(TOKEN_ILLEGAL);
+            return make_token(TokenType::TOKEN_ILLEGAL);
         }
         advance();
 
@@ -236,28 +238,28 @@ struct Lexer {
         slice<u8> text = span(start + 1, pos - 1);
 
         SourceLocation sl = SourceLocation{ "<unknown>", start_line, start_column, (pos - start) as i32 };
-        return Token{ TOKEN_STRING, text, option_none<f64>(), option_none<u8>(), 0, sl };
+        return Token{ TokenType::TOKEN_STRING, text, option_none<f64>(), option_none<u8>(), 0, sl };
     }
     Token char_literal(){
         if (is_at_end()) {
-            return make_token(TOKEN_ILLEGAL);
+            return make_token(TokenType::TOKEN_ILLEGAL);
         }
 
         mut u8 value = 0;
 
         char c = advance();
         if (c == '\'') {
-            return make_token(TOKEN_ILLEGAL);
+            return make_token(TokenType::TOKEN_ILLEGAL);
         }
 
         if (c == '\\') {
             if (is_at_end()) {
-                return make_token(TOKEN_ILLEGAL);
+                return make_token(TokenType::TOKEN_ILLEGAL);
             }
             char esc = advance();
             option<u8> ev = escape_char(esc);
             if (ev.is_none()) {
-                return make_token(TOKEN_ILLEGAL);
+                return make_token(TokenType::TOKEN_ILLEGAL);
             }
             value = ev.unwrap();
         } else {
@@ -265,11 +267,11 @@ struct Lexer {
         }
 
         if (is_at_end() || peek() != '\'') {
-            return make_token(TOKEN_ILLEGAL);
+            return make_token(TokenType::TOKEN_ILLEGAL);
         }
         advance();
 
-        mut Token tok = make_token(TOKEN_CHAR_LITERAL);
+        mut Token tok = make_token(TokenType::TOKEN_CHAR_LITERAL);
         tok.char_val = option_some<u8>(value);
         return tok;
     }
@@ -298,81 +300,81 @@ struct Lexer {
         }
 
         switch (c) {
-            case '(':   return make_token(TOKEN_LPAREN);
-            case ')':   return make_token(TOKEN_RPAREN);
-            case '{':   return make_token(TOKEN_LBRACE);
-            case '}':   return make_token(TOKEN_RBRACE);
-            case '[':   return make_token(TOKEN_LBRACKET);
-            case ']':   return make_token(TOKEN_RBRACKET);
-            case ',':   return make_token(TOKEN_COMMA);
-            case ';':   return make_token(TOKEN_SEMICOLON);
-            case '@':   return make_token(TOKEN_AT);
-            case '#':   return make_token(TOKEN_HASH);
-            case '.':   return make_token(TOKEN_DOT);
+            case '(':   return make_token(TokenType::TOKEN_LPAREN);
+            case ')':   return make_token(TokenType::TOKEN_RPAREN);
+            case '{':   return make_token(TokenType::TOKEN_LBRACE);
+            case '}':   return make_token(TokenType::TOKEN_RBRACE);
+            case '[':   return make_token(TokenType::TOKEN_LBRACKET);
+            case ']':   return make_token(TokenType::TOKEN_RBRACKET);
+            case ',':   return make_token(TokenType::TOKEN_COMMA);
+            case ';':   return make_token(TokenType::TOKEN_SEMICOLON);
+            case '@':   return make_token(TokenType::TOKEN_AT);
+            case '#':   return make_token(TokenType::TOKEN_HASH);
+            case '.':   return make_token(TokenType::TOKEN_DOT);
             case '=':
                 if (match('='))
-                    return make_token(TOKEN_EQEQ);
+                    return make_token(TokenType::TOKEN_EQEQ);
                 else if (match('>'))
-                    return make_token(TOKEN_EQA);
+                    return make_token(TokenType::TOKEN_EQA);
                 else
-                    return make_token(TOKEN_EQ);
+                    return make_token(TokenType::TOKEN_EQ);
             case '!':
                 if (match('='))
-                    return make_token(TOKEN_NEQ);
+                    return make_token(TokenType::TOKEN_NEQ);
                 else
-                    return make_token(TOKEN_NOT);
+                    return make_token(TokenType::TOKEN_NOT);
             case '&':
                 if (match('&'))
-                    return make_token(TOKEN_AMP_AMP);
+                    return make_token(TokenType::TOKEN_AMP_AMP);
                 else if (match('='))
-                    return make_token(TOKEN_AMP_EQ);
+                    return make_token(TokenType::TOKEN_AMP_EQ);
                 else
-                    return make_token(TOKEN_AMP);
+                    return make_token(TokenType::TOKEN_AMP);
             case '|':
                 if (match('|'))
-                    return make_token(TOKEN_PIPE_PIPE);
+                    return make_token(TokenType::TOKEN_PIPE_PIPE);
                 else if (match('='))
-                    return make_token(TOKEN_PIPE_EQ);
+                    return make_token(TokenType::TOKEN_PIPE_EQ);
                 else
-                    return make_token(TOKEN_PIPE);
+                    return make_token(TokenType::TOKEN_PIPE);
             case '<':
                 if (match('='))
-                    return make_token(TOKEN_LTE);
+                    return make_token(TokenType::TOKEN_LTE);
                 else if (match('<'))
-                    return make_token(TOKEN_SHL);
+                    return make_token(TokenType::TOKEN_SHL);
                 else
-                    return make_token(TOKEN_LT);
+                    return make_token(TokenType::TOKEN_LT);
             case '>':
                 if (match('='))
-                    return make_token(TOKEN_GTE);
+                    return make_token(TokenType::TOKEN_GTE);
                 else if (match('>'))
-                    return make_token(TOKEN_SHR);
+                    return make_token(TokenType::TOKEN_SHR);
                 else
-                    return make_token(TOKEN_GT);
+                    return make_token(TokenType::TOKEN_GT);
             case '+':
                 if (match('='))
-                    return make_token(TOKEN_PLUS_EQ);
+                    return make_token(TokenType::TOKEN_PLUS_EQ);
                 else if (match('+'))
-                    return make_token(TOKEN_PLUS_PLUS);
+                    return make_token(TokenType::TOKEN_PLUS_PLUS);
                 else
-                    return make_token(TOKEN_PLUS);
+                    return make_token(TokenType::TOKEN_PLUS);
             case '-':
                 if (match('='))
-                    return make_token(TOKEN_MINUS_EQ);
+                    return make_token(TokenType::TOKEN_MINUS_EQ);
                 else if (match('-'))
-                    return make_token(TOKEN_MINUS_MINUS);
+                    return make_token(TokenType::TOKEN_MINUS_MINUS);
                 else
-                    return make_token(TOKEN_MINUS);
+                    return make_token(TokenType::TOKEN_MINUS);
             case '*':
                 if (match('='))
-                    return make_token(TOKEN_STAR_EQ);
+                    return make_token(TokenType::TOKEN_STAR_EQ);
                 else
-                    return make_token(TOKEN_STAR);
+                    return make_token(TokenType::TOKEN_STAR);
             case ':':
                 if (match(':'))
-                    return make_token(TOKEN_COLON_COLON);
+                    return make_token(TokenType::TOKEN_COLON_COLON);
                 else
-                    return make_token(TOKEN_COLON);
+                    return make_token(TokenType::TOKEN_COLON);
             case '/':
                 if (match('/')) {
                     while (peek() != '\n' && !is_at_end())
@@ -395,11 +397,11 @@ struct Lexer {
                     return next_token();
                 }
                 else if (match('='))
-                    return make_token(TOKEN_SLASH_EQ);
+                    return make_token(TokenType::TOKEN_SLASH_EQ);
                 else
-                    return make_token(TOKEN_SLASH);
-            case '\0':  return make_token(TOKEN_EOF);
-            default:    return make_token(TOKEN_ILLEGAL);
+                    return make_token(TokenType::TOKEN_SLASH);
+            case '\0':  return make_token(TokenType::TOKEN_EOF);
+            default:    return make_token(TokenType::TOKEN_ILLEGAL);
         }
     }
 

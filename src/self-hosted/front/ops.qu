@@ -18,77 +18,77 @@ module "front::ops";
 // listed: it is an alias for *char, not a type of its own.
 TypeKind primitive_type_kind(TokenType t) {
     switch (t) {
-        case TOKEN_VOID:     return TYPE_VOID;
-        case TOKEN_BOOL:     return TYPE_BOOL;
-        case TOKEN_I8:       return TYPE_I8;
-        case TOKEN_I16:      return TYPE_I16;
-        case TOKEN_I32:      return TYPE_I32;
-        case TOKEN_I64:      return TYPE_I64;
-        case TOKEN_U8:       return TYPE_U8;
-        case TOKEN_U16:      return TYPE_U16;
-        case TOKEN_U32:      return TYPE_U32;
-        case TOKEN_U64:      return TYPE_U64;
-        case TOKEN_F32:      return TYPE_F32;
-        case TOKEN_F64:      return TYPE_F64;
-        case TOKEN_CHAR_TYPE: return TYPE_U8;
-        default:             return TYPE_VOID;
+        case TokenType::TOKEN_VOID:     return TypeKind::TYPE_VOID;
+        case TokenType::TOKEN_BOOL:     return TypeKind::TYPE_BOOL;
+        case TokenType::TOKEN_I8:       return TypeKind::TYPE_I8;
+        case TokenType::TOKEN_I16:      return TypeKind::TYPE_I16;
+        case TokenType::TOKEN_I32:      return TypeKind::TYPE_I32;
+        case TokenType::TOKEN_I64:      return TypeKind::TYPE_I64;
+        case TokenType::TOKEN_U8:       return TypeKind::TYPE_U8;
+        case TokenType::TOKEN_U16:      return TypeKind::TYPE_U16;
+        case TokenType::TOKEN_U32:      return TypeKind::TYPE_U32;
+        case TokenType::TOKEN_U64:      return TypeKind::TYPE_U64;
+        case TokenType::TOKEN_F32:      return TypeKind::TYPE_F32;
+        case TokenType::TOKEN_F64:      return TypeKind::TYPE_F64;
+        case TokenType::TOKEN_CHAR_TYPE: return TypeKind::TYPE_U8;
+        default:             return TypeKind::TYPE_VOID;
     }
 }
 
 BinaryOp get_op_from_token(TokenType type) {
     switch (type) {
-        case TOKEN_PLUS:     return OP_ADD;
-        case TOKEN_MINUS:    return OP_SUB;
-        case TOKEN_STAR:     return OP_MUL;
-        case TOKEN_SLASH:    return OP_DIV;
-        case TOKEN_EQEQ:     return OP_EQ;
-        case TOKEN_NEQ:      return OP_NEQ;
-        case TOKEN_LT:       return OP_LT;
-        case TOKEN_LTE:      return OP_LTE;
-        case TOKEN_GT:       return OP_GT;
-        case TOKEN_GTE:      return OP_GTE;
-        case TOKEN_AMP:      return OP_BIT_AND;
-        case TOKEN_PIPE:     return OP_BIT_OR;
-        case TOKEN_AMP_AMP:  return OP_LOGIC_AND;
-        case TOKEN_PIPE_PIPE: return OP_LOGIC_OR;
-        default:             return OP_ADD;
+        case TokenType::TOKEN_PLUS:     return BinaryOp::OP_ADD;
+        case TokenType::TOKEN_MINUS:    return BinaryOp::OP_SUB;
+        case TokenType::TOKEN_STAR:     return BinaryOp::OP_MUL;
+        case TokenType::TOKEN_SLASH:    return BinaryOp::OP_DIV;
+        case TokenType::TOKEN_EQEQ:     return BinaryOp::OP_EQ;
+        case TokenType::TOKEN_NEQ:      return BinaryOp::OP_NEQ;
+        case TokenType::TOKEN_LT:       return BinaryOp::OP_LT;
+        case TokenType::TOKEN_LTE:      return BinaryOp::OP_LTE;
+        case TokenType::TOKEN_GT:       return BinaryOp::OP_GT;
+        case TokenType::TOKEN_GTE:      return BinaryOp::OP_GTE;
+        case TokenType::TOKEN_AMP:      return BinaryOp::OP_BIT_AND;
+        case TokenType::TOKEN_PIPE:     return BinaryOp::OP_BIT_OR;
+        case TokenType::TOKEN_AMP_AMP:  return BinaryOp::OP_LOGIC_AND;
+        case TokenType::TOKEN_PIPE_PIPE: return BinaryOp::OP_LOGIC_OR;
+        default:             return BinaryOp::OP_ADD;
     }
 }
 
 i32 get_precedence(TokenType t) {
     switch (t) {
-        case TOKEN_EQ:
-        case TOKEN_PLUS_EQ:
-        case TOKEN_MINUS_EQ:
-        case TOKEN_STAR_EQ:
-        case TOKEN_SLASH_EQ:
-        case TOKEN_AMP_EQ:
-        case TOKEN_PIPE_EQ:
+        case TokenType::TOKEN_EQ:
+        case TokenType::TOKEN_PLUS_EQ:
+        case TokenType::TOKEN_MINUS_EQ:
+        case TokenType::TOKEN_STAR_EQ:
+        case TokenType::TOKEN_SLASH_EQ:
+        case TokenType::TOKEN_AMP_EQ:
+        case TokenType::TOKEN_PIPE_EQ:
             return 1;
-        case TOKEN_PIPE_PIPE:
+        case TokenType::TOKEN_PIPE_PIPE:
             return 2;
-        case TOKEN_AMP_AMP:
+        case TokenType::TOKEN_AMP_AMP:
             return 3;
-        case TOKEN_PIPE:
+        case TokenType::TOKEN_PIPE:
             return 4;
-        case TOKEN_AMP:
+        case TokenType::TOKEN_AMP:
             return 5;
-        case TOKEN_EQEQ:
-        case TOKEN_NEQ:
+        case TokenType::TOKEN_EQEQ:
+        case TokenType::TOKEN_NEQ:
             return 6;
-        case TOKEN_LT:
-        case TOKEN_LTE:
-        case TOKEN_GT:
-        case TOKEN_GTE:
+        case TokenType::TOKEN_LT:
+        case TokenType::TOKEN_LTE:
+        case TokenType::TOKEN_GT:
+        case TokenType::TOKEN_GTE:
             return 7;
-        case TOKEN_SHL:
-        case TOKEN_SHR:
+        case TokenType::TOKEN_SHL:
+        case TokenType::TOKEN_SHR:
             return 8;
-        case TOKEN_PLUS:
-        case TOKEN_MINUS:
+        case TokenType::TOKEN_PLUS:
+        case TokenType::TOKEN_MINUS:
             return 9;
-        case TOKEN_STAR:
-        case TOKEN_SLASH:
+        case TokenType::TOKEN_STAR:
+        case TokenType::TOKEN_SLASH:
             return 10;
         default:
             return -1;

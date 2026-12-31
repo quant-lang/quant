@@ -119,6 +119,26 @@ struct Token {
     mut SourceLocation loc;
 
     bool is_type() {
-        return type >= TOKEN_VOID && type <= TOKEN_CHAR_TYPE;
+        switch (type) {
+            case TokenType::TOKEN_VOID:
+            case TokenType::TOKEN_BOOL:
+            case TokenType::TOKEN_I8:
+            case TokenType::TOKEN_I16:
+            case TokenType::TOKEN_I32:
+            case TokenType::TOKEN_I64:
+            case TokenType::TOKEN_U8:
+            case TokenType::TOKEN_U16:
+            case TokenType::TOKEN_U32:
+            case TokenType::TOKEN_U64:
+            case TokenType::TOKEN_F32:
+            case TokenType::TOKEN_F64:
+            case TokenType::TOKEN_STR_TYPE:
+            case TokenType::TOKEN_CHAR_TYPE: {
+                return true;
+            }
+            default: {
+                return false;
+            }
+        }
     }
 };

@@ -1,0 +1,25 @@
+load "std::io";
+
+i32 main(i32 argc, **char argv) {
+    std::io::println("argc:");
+    std::io::println(argc as str);
+
+    std::io::println("argv[0]:");
+    std::io::println(argv[0]);
+
+    if (argc > 1) {
+        std::io::println("argv[1]:");
+        std::io::println(argv[1]);
+    }
+
+    if (argc > 2) {
+        std::io::println("argv[2]:");
+        std::io::println(argv[2]);
+    }
+
+    if (argv[argc] != nullptr) {
+        return 1;
+    }
+
+    return 0;
+}
