@@ -1,0 +1,124 @@
+module "std::io::file";
+
+load "std::io";
+
+@syscall(3) extern i64 sys_close(i64 fd);
+@syscall(0) extern i64 sys_read(i64 fd, str buf, i64 len);
+@syscall(1) extern i64 sys_write(i64 fd, str buf, i64 len);
+@syscall(74) extern i64 sys_fsync(i64 fd);
+
+struct File {
+    mut i64 fd;
+    mut bool opened;
+    mut bool eof_state;
+    mut bool fail_state;
+
+    @ctor void init() {
+        fd = -1;
+        opened = false;
+        eof_state = false;
+        fail_state = false;
+    }
+
+    @dtor void destroy() {
+        this.close();
+    }
+
+    bool open(str path, str mode) {
+        if (opened)
+            this.close();
+
+        i64 next_fd = std::io::open_fd(path, mode);
+
+        if (next_fd < 0) {
+            fd = -1;
+            opened = false;
+            fail_state = true;
+            return false;
+        }
+
+        fd = next_fd;
+        opened = true;
+        eof_state = false;
+        fail_state = false;
+        return true;
+    }
+
+    bool close() {
+        if (!opened)
+            return true;
+
+        i64 result = sys_close(fd);
+
+        fd = -1;
+        opened = false;
+
+        if (result < 0) {
+            fail_state = true;
+            return false;
+        }
+
+        return true;
+    }
+
+    i64 read(str buffer, i64 len) {
+        if (!opened) {
+            fail_state = true;
+            return -1;
+        }
+
+        i64 result = sys_read(fd, buffer, len);
+
+        if (result < 0)
+            fail_state = true;
+        else if (result == 0)
+            eof_state = true;
+
+        return result;
+    }
+
+    i64 write(str buffer, i64 len) {
+        if (!opened) {
+            fail_state = true;
+            return -1;
+        }
+
+        i64 result = sys_write(fd, buffer, len);
+
+        if (result < 0 || result != len)
+            fail_state = true;
+
+        return result;
+    }
+
+    bool is_open() {
+        return opened;
+    }
+
+    bool eof() {
+        return eof_state;
+    }
+
+    bool fail() {
+        return fail_state;
+    }
+
+    bool good() {
+        return !eof_state && !fail_state;
+    }
+    bool sync() {
+        if (!opened) {
+            fail_state = true;
+            return false;
+        }
+
+        i64 result = sys_fsync(fd);
+
+        if (result < 0) {
+            fail_state = true;
+            return false;
+        }
+
+        return true;
+    }
+};

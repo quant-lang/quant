@@ -1,0 +1,26 @@
+module "std::streams::osstream";
+
+load "std::string";
+
+struct ostringstream {
+    mut std::string::string buffer;
+
+    void write(str text) {
+        buffer.add(text);
+    }
+
+    void put(char c) {
+        buffer.add_char(c);
+    }
+
+    std::string::string string() {
+        return std::string::makestr_len(
+            buffer.cstr(),
+            buffer.len()
+        );
+    }
+
+    void reset() {
+        buffer.free();
+    }
+};

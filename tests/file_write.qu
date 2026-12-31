@@ -7,7 +7,7 @@ i32 main() {
     // "r+" - open existing file for reading and writing
     // "w+" - open for reading and writing, create or truncate the file
     // "a+" - open for reading and appending, create if it does not exist
-    mut i64 fd = std::io::open("test_output.txt", "w");
+    mut i64 fd = std::io::open_fd("test_output.txt", "w");
 
     if (fd < 0) {
         std::io::println("open failed");

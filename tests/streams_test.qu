@@ -1,0 +1,183 @@
+// expect: streams OK
+load "std::io";
+load "std::heap";
+load "std::string";
+load "std::streams::osstream";
+load "std::streams::ofstream";
+load "std::streams::ifstream";
+load "std::streams::fstream";
+
+using std::string;
+using std::streams::osstream;
+using std::streams::ofstream;
+using std::streams::ifstream;
+using std::streams::fstream;
+
+bool expect(bool cond, str what) {
+    if (cond)
+        return true;
+    std::io::print("BAD ");
+    std::io::println(what);
+    return false;
+}
+
+str new_buf(u64 size) {
+    mut str buf = std::heap::heap_malloc(size) as! str;
+    for (mut u64 i = 0; i < size; i++)
+        buf[i] = 0;
+    return buf;
+}
+
+bool read_eq(str path, str expected) {
+    mut ifstream inp;
+    if (!inp.open(path))
+        return false;
+    str buf = new_buf(64);
+    i64 n = inp.read(buf, 63);
+    bool ok = (n == std::string::str_len(expected)) && std::string::str_eq(buf, expected);
+    std::heap::heap_free(buf as! *void);
+    inp.close();
+    return ok;
+}
+
+i32 main() {
+    // ostringstream: write, put, string(), reset()
+    mut ostringstream oss;
+    if (!expect(oss.buffer.is_empty(), "osstream initial empty"))
+        return 1;
+    oss.write("hello");
+    oss.put(' ');
+    oss.write("world");
+    oss.put('!');
+    mut string s = oss.string();
+    if (!expect(s.eq("hello world!"), "osstream content"))
+        return 1;
+    if (!expect(s.len() == 12, "osstream len"))
+        return 1;
+    // string() copies: mutating the stream must not mutate the returned string
+    oss.reset();
+    if (!expect(oss.buffer.is_empty(), "osstream reset"))
+        return 1;
+    if (!expect(s.eq("hello world!"), "osstream string copy"))
+        return 1;
+    s.free();
+
+    oss.write("again");
+    s = oss.string();
+    if (!expect(s.eq("again"), "osstream reuse after reset"))
+        return 1;
+    s.free();
+    oss.reset();
+
+    // ofstream: create/truncate, write, sync, close
+    mut ofstream out;
+    if (!expect(!out.is_open(), "ofstream initially closed"))
+        return 1;
+    if (!expect(out.open("streams_a.txt"), "ofstream open"))
+        return 1;
+    if (!expect(out.is_open(), "ofstream is_open"))
+        return 1;
+    if (!expect(out.write("abc123", 6) == 6, "ofstream write count"))
+        return 1;
+    if (!expect(out.sync(), "ofstream sync"))
+        return 1;
+    if (!expect(out.close(), "ofstream close"))
+        return 1;
+    if (!expect(!out.is_open(), "ofstream closed after close"))
+        return 1;
+    if (!expect(out.close(), "ofstream double close"))
+        return 1;
+
+    // default open mode is "w": truncates existing file
+    if (!expect(out.open("streams_a.txt"), "ofstream reopen"))
+        return 1;
+    if (!expect(out.write("xy", 2) == 2, "ofstream write after truncate"))
+        return 1;
+    if (!expect(out.close(), "ofstream close after truncate"))
+        return 1;
+    if (!expect(read_eq("streams_a.txt", "xy"), "ofstream truncates"))
+        return 1;
+
+    // opening a missing directory fails cleanly
+    if (!expect(!out.open("no_such_dir_streams/a.txt"), "ofstream bad path returns false"))
+        return 1;
+    if (!expect(!out.is_open(), "ofstream bad path not open"))
+        return 1;
+
+    // ifstream: open failure, read, EOF, close
+    mut ifstream inp;
+    if (!expect(!inp.open("no_such_file_streams.txt"), "ifstream missing file returns false"))
+        return 1;
+    if (!expect(!inp.is_open(), "ifstream missing file not open"))
+        return 1;
+
+    if (!expect(inp.open("streams_a.txt"), "ifstream open"))
+        return 1;
+    str buf = new_buf(16);
+    if (!expect(inp.read(buf, 16) == 2, "ifstream read count"))
+        return 1;
+    if (!expect(std::string::str_eq(buf, "xy"), "ifstream read content"))
+        return 1;
+    if (!expect(inp.read(buf, 16) == 0, "ifstream eof returns 0"))
+        return 1;
+    if (!expect(inp.close(), "ifstream close"))
+        return 1;
+    if (!expect(!inp.is_open(), "ifstream closed after close"))
+        return 1;
+    std::heap::heap_free(buf as! *void);
+
+    // fstream: default mode is "r+" (keeps existing content), explicit mode overload
+    if (!expect(out.open("streams_b.txt"), "ofstream seed fstream"))
+        return 1;
+    if (!expect(out.write("abcdef", 6) == 6, "ofstream seed write"))
+        return 1;
+    out.close();
+
+    mut fstream fs;
+    if (!expect(fs.open("streams_b.txt"), "fstream default r+ open"))
+        return 1;
+    if (!expect(fs.is_open(), "fstream is_open"))
+        return 1;
+    if (!expect(fs.write("XY", 2) == 2, "fstream write"))
+        return 1;
+    // Current position is after the 2 written bytes: reading sees the remainder
+    str tail = new_buf(16);
+    if (!expect(fs.read(tail, 16) == 4, "fstream read after write position"))
+        return 1;
+    if (!expect(std::string::str_eq(tail, "cdef"), "fstream read tail"))
+        return 1;
+    std::heap::heap_free(tail as! *void);
+    if (!expect(fs.close(), "fstream close"))
+        return 1;
+    if (!expect(read_eq("streams_b.txt", "XYcdef"), "fstream r+ does not truncate"))
+        return 1;
+
+    // explicit mode overload: "w" truncates
+    if (!expect(fs.open("streams_b.txt", "w"), "fstream open w"))
+        return 1;
+    if (!expect(fs.write("42", 2) == 2, "fstream write w"))
+        return 1;
+    if (!expect(fs.close(), "fstream close w"))
+        return 1;
+    if (!expect(read_eq("streams_b.txt", "42"), "fstream w truncates"))
+        return 1;
+
+    // explicit mode overload: "a" appends
+    if (!expect(fs.open("streams_b.txt", "a"), "fstream open a"))
+        return 1;
+    if (!expect(fs.write("99", 2) == 2, "fstream write a"))
+        return 1;
+    if (!expect(fs.close(), "fstream close a"))
+        return 1;
+    if (!expect(read_eq("streams_b.txt", "4299"), "fstream a appends"))
+        return 1;
+
+    // non-existent file with default "r+" fails
+    if (!expect(!fs.open("no_such_fstream_file.txt"), "fstream r+ missing returns false"))
+        return 1;
+    if (!expect(!fs.is_open(), "fstream missing not open"))
+        return 1;
+
+    std::io::println("streams OK");
+    return 0;
+}

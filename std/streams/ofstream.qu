@@ -1,0 +1,26 @@
+module "std::streams::ofstream";
+load "std::io::file";
+
+struct ofstream {
+    mut std::io::file::File file;
+
+    bool open(str path) {
+        return file.open(path, "w");
+    }
+
+    bool close() {
+        return file.close();
+    }
+
+    bool is_open() {
+        return file.is_open();
+    }
+
+    i64 write(str buffer, i64 len) {
+        return file.write(buffer, len);
+    }
+
+    bool sync() {
+        return file.sync();
+    }
+};
