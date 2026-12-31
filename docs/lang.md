@@ -705,121 +705,74 @@ Generic functions are compiled separately for each type you actually use. For ex
 
 ## Modules
 
-### Files and logical modules
+### `module` and `load`
 
-A source unit is one file. Its optional `module` declaration names the logical
-module that owns its declarations. A disk file without a declaration keeps
-its path-derived namespace. A file can have at most one module declaration.
-
-For example, these three files form one program.
+Each file is a source unit. `module "a";` adds its declarations to logical module `a`. Files in the same module share functions, types, globals and private declarations. Without `module`, a file uses its path-based namespace.
 
 ```qu
 // left.qu
 module "a";
 i32 first() { return second(); }
-@private i32 twice(i32 x) { return x * 2; }
 ```
 
 ```qu
 // right.qu
 module "a";
-i32 second() { return twice(21); }
+i32 second() { return 42; }
 ```
 
 ```qu
 // main.qu
-load "right";
 load "left";
+load "right";
 i32 main() { return a::first(); }
 ```
 
-Both files contribute to `a`. Either load order works. Their functions,
-overloads, structs, enums, generic declarations and globals share the same
-namespace. A matching ordinary function prototype can precede or follow
-its definition. Two bodies for one signature, incompatible return types
-and inconsistent visibility are errors. Generic functions require a
-single declaration with a body for instantiation.
-
-### Source selection
-
-Compilation starts with the entry file and follows top-level `load`
-statements. The target may also supply the formatting runtime. Declaring a
-module does not load other files or its ancestors.
-
-- `load "a::b";` looks for `a/b.qu` and direct `.qu` files in `a/b/` that
-  declare `module "a::b";`. There is no recursive search. If the primary
-  file declares a different module, the load selects only that file. Use
-  its declared name to access its symbols. No alias is created.
-- The first matching root wins. For `std::`, the target's embedded override
-  precedes shared embedded sources, then the target's disk override.
-  Ordinary disk lookup starts beside the file containing the load, then
-  tries the entry directory, compiler root and working directory.
-- Use `load "./part";` or `load "../util";` to select one file relative to
-  the importing file. Omit the `.qu` suffix. Both slash styles work.
-  Absolute paths are rejected. Named loads may not traverse outside the
-  selected root through `..` or symlinks.
-- Canonical disk paths and embedded source keys identify units. Repeated
-  loads of one unit have no additional effect. A load between parts of
-  one module adds the source without creating a dependency on itself.
-  Cycles between distinct modules are errors at the closing load.
-
-### Name lookup and initialization
-
-After local declarations, unqualified lookup searches the current namespace
-and its parents, then explicit imports. In `a::child::detail`, declarations
-from `a::child` precede those from `a` when these modules are loaded. The
-first scope containing the name supplies the entire overload set. A
-private declaration or a failed overload match does not cause a retry in
-another scope. Use a qualified path such as `a::first()` to select a
-specific declaration. Parents and siblings do not implicitly import
-children.
-
-Visibility belongs to the declaring logical module. Its files share private
-declarations. A child is a different module. `@hide` and `@unhide` set
-defaults within a source file. Each new file starts public. Explicit
-`@private` and `@public` take precedence.
-
-Declarations are collected before function bodies. Startup follows the
-dependency graph, visiting roots in name order and dependencies in load
-order. Within a module, units are sorted by canonical key, then statements
-run in source order. Global initializers and dynamic hooks run once.
-Runtime initializers must only depend on values initialized earlier.
-Lookup in a parent does not add a startup dependency. Shutdown runs in
-reverse order on normal return from the entry function.
-
-`extern` declares a function implemented outside of Quant (system calls, native runtime, or another module):
+Compilation starts at the entry file and follows top-level `load` statements. Common forms:
 
 ```qu
-extern void print(str text);
+load "std::io";  // named module
+load "./part";   // file next to the current file
+load "../util";  // file in the parent directory
 ```
 
-Functions marked with `@syscall(N)` are lowered to a raw syscall with number N (remapped per target; on ZeroPoint and SUPER OS the number is used as the target's ABI number):
+Omit `.qu`. A named load such as `load "a::b";` searches for `a/b.qu` and direct `.qu` files in `a/b/` declaring `module "a::b";`; it does not search recursively. If the primary file declares another module, only that file is loaded, under its declared name. A relative load selects one file. Absolute paths are rejected, and named loads cannot escape their selected root through `..` or symlinks.
 
-```qu
-@syscall(1) extern i64 sys_write(i64 fd, str buf, i64 len);
-```
+The first matching source root wins. For `std::`, target-specific embedded sources take priority over shared embedded sources, followed by the target's disk override. Ordinary disk lookup checks the importing file's directory, the entry directory, the compiler root, then the working directory. Loading the same source twice has no extra effect. Cycles between distinct modules are errors.
 
-The standard library (`std::io`, `std::heap`, `std::arena`, `std::string`, ...) is written in pure Quant: on Linux on top of syscalls, on Windows on top of `@import` (WinAPI), on ZeroPoint (`--target aarch64-zeropoint`) on top of single-buffer syscalls (`std/zp/io/io.qu`), and on SUPER OS (`--target x86_64-superos`) on top of `int 0x80` syscalls (`std/superos/io/io.qu`).
+### Names and visibility
+
+Declarations are collected before function bodies, so functions can call declarations defined in other files of the same module. A matching ordinary function prototype may appear before or after its definition. Duplicate bodies, incompatible declarations or inconsistent visibility are errors. A generic function needs one declaration with a body for instantiation.
+
+Unqualified lookup checks the current namespace and its parents, then explicit imports. Lookup stops at the first scope containing the name and its overload set; a failed overload match does not fall through to another scope. Use a qualified name such as `a::first()` to select a declaration. Parent modules do not automatically import their children, and sibling modules are not imported either. Files in one logical module share private symbols; child modules are separate. `@hide` and `@unhide` affect defaults only in their own file, while explicit `@private` and `@public` take precedence.
+
+Global initialization follows the module dependency order. Within a module, source units are ordered by canonical key and statements run in source order. Runtime initializers should only depend on values already initialized. Shutdown runs in reverse startup order when the entry function exits normally.
 
 ### `using`
 
-Use `using` to make names from a loaded namespace available without a prefix.
+`using` lets you refer to loaded symbols without the namespace prefix:
 
 ```qu
 load "std::io";
 using std::io;
 
 void main() {
-    print("hello\n");   // instead of std::io::print
+    print("hello\n");
 }
 ```
 
-A module-level `using` applies across all parts of that module. A block-level
-`using` applies from that statement to the end of the block. Imports refer
-to the original symbols, including their overloads and visibility. After
-direct declarations, inner imports take precedence over outer imports.
-Within one scope the first import containing the name wins. Imports are
-neither re-exported nor inherited by submodules.
+A module-level `using` applies across all files in that module. A block-level one applies from its declaration to the end of the block. Direct declarations take precedence over imports; inner imports take precedence over outer imports. Within one scope, the first import containing the name wins. Imports are not re-exported or inherited by submodules.
+
+### External functions
+
+`extern` declares a function implemented outside Quant. `@syscall(N)` marks an extern function as a system call; the number may be remapped for the selected target.
+
+```qu
+extern void print(str text);
+@syscall(1) extern i64 sys_write(i64 fd, str buf, i64 len);
+```
+
+The standard library is mostly written in Quant and uses the platform's syscall or native API layer.
 
 ---
 
@@ -1082,18 +1035,7 @@ The entry function runs the hooks for every loaded module, including libraries.
 
 ## `dynamic`
 
-`dynamic { ... }` is a construct that declares global buffers and has construct and destruct functions. In dynamic constructions you can declare global variables (they become program globals), and the construct's functions are collected like regular functions.
-
-A dynamic must be placed at the top level of a module. Dynamics inside other dynamics, inside namespaces or inside functions are compile errors.
-
-Each dynamic must contain one `@onbegin` and one `@onend` function. Missing functions or multiple functions are compile errors.
-
-The entry function is the one marked with `@entry`, or `main` by default.
-Global lifecycle objects start in module and declaration order. Each dynamic
-block initializes its objects before `@onbegin`. When the entry function
-returns or falls through, its locals are destroyed first. Shutdown proceeds
-in reverse startup order, so each `@onend` sees its own objects alive. A
-module without a program entry has no independent startup or shutdown.
+A `dynamic` block declares program-global variables and startup/shutdown hooks. It must be at the top level of a module and contain exactly one `@onbegin` and one `@onend` function. Both hooks must be defined, non-generic `void` functions without parameters.
 
 ```qu
 load "std::io";
@@ -1102,68 +1044,39 @@ using std::io;
 dynamic {
     mut i32 counter = 0;
 
-    @onbegin void init_counter() {
-        counter = 42;
-    }
-
-    @onend void done_counter() {
-        counter++;
-    }
+    @onbegin void init_counter() { counter = 42; }
+    @onend void done_counter() { counter++; }
 }
 
 @entry i32 main() {
-    println(counter as str); // prints 42
+    println(counter as str); // 42
     return 0;
 }
 ```
 
+Global objects initialize in startup order, before their block's `@onbegin` runs. On normal exit, local objects are destroyed first, then shutdown hooks run in reverse startup order. The entry point is marked with `@entry`, or defaults to `main`.
+
 ---
 
-## Regions & Pointers. Arrays
+## Regions, pointers and arrays
 
-A `region` owns the storage returned by `alloc`. All aliases become invalid when the region exits.
-
-```qu
-region r {
-    *void p = alloc(32);
-}
-```
-
-Use a typed allocation for an array.
+A `region` owns memory allocated inside it. The memory is released when the region exits, so pointers to that memory must not be used afterward.
 
 ```qu
 region r {
-    *i32 p = alloc(i32, 10);
-    p[0] = 42;
-    p[1] = p[0] + 1;
-    std::io::print(p[0] as str);
-    std::io::print_char(32 as i8);
-    std::io::print(p[1] as str);
-    std::io::print_char(10 as i8);
+    *i32 items = alloc(i32, 10);
+    items[0] = 42;
+    items[1] = items[0] + 1;
 }
 ```
 
-`alloc(size)` returns raw bytes as `*void`. `alloc(T, count)` returns `*T`.
-Sizes and counts must be integers. For a type with lifecycle methods or
-inline lifecycle fields, each typed element starts in increasing index order.
-A zero count creates no elements. Replacing a live element destroys its old
-value. Casting a raw buffer to a pointer to owners cannot start their lifetimes.
+- `alloc(size)` allocates raw bytes and returns `*void`.
+- `alloc(T, count)` allocates an array and returns `*T`.
+- Sizes and counts must be integers. No bounds checks are performed.
+- Typed elements with `@ctor` / `@dtor` are initialized in index order and destroyed in reverse index order. Replacing a live element destroys its previous value. A zero count creates no elements, and casting raw storage to `*T` does not construct owner objects.
+- Allocations belong to the innermost active region and remain valid until that region exits, including across nested scopes and loop iterations. Arrays are destroyed in reverse allocation order before their storage is released.
 
-```qu
-region r {
-    *Buffer items = alloc(Buffer, 3);
-    *Buffer alias = items;
-}
-```
-
-The innermost region retains its arrays across nested blocks and iterations.
-It destroys arrays in reverse allocation order and elements in reverse index
-order, interleaved with its direct locals. Shorter-lived locals end at their
-own scope exits. Storage is released last, including on early exits. The
-1 MiB capacity includes alignment and a 32-byte record per nonempty
-allocation of destructible elements. Raw heap buffers and arena `bump`
-allocations do not construct elements. The raw-storage `std::vector` API
-does not support elements requiring destruction.
+Each region has a 1 MiB capacity, including alignment and bookkeeping for arrays that require destruction. Raw heap buffers and arena `bump` allocations do not construct elements. The raw-storage `std::vector` API does not support elements that require destruction.
 
 ---
 
