@@ -6,10 +6,10 @@
 load "std::types";
 using std::types;
 
-load "front::token";
+load "token";
 using front::token;
 
-load "front::ast";
+load "ast";
 using front::ast;
 
 module "front::ops";

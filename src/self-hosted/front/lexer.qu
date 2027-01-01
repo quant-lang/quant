@@ -1,9 +1,9 @@
 load "std::string";
 load "std::types";
-load "front::token";
-load "utils::logger";
-load "utils::ctype";
-load "utils::escape";
+load "token";
+load "../utils/logger";
+load "../utils/ctype";
+load "../utils/escape";
 module "front::lexer";
 
 using std::string;

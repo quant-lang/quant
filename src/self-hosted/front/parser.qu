@@ -14,23 +14,23 @@ load "std::string";
 using std::vector;
 using std::string;
 
-load "front::token";
+load "token";
 using front::token;
 
 
-load "front::ast";
+load "ast";
 using front::ast;
 
-load "front::lexer";
+load "lexer";
 using front::lexer;
 
-load "utils::ctype";
+load "../utils/ctype";
 using utils::ctype;
 
-load "utils::escape";
+load "../utils/escape";
 using utils::escape;
 
-load "front::ops";
+load "ops";
 using front::ops;
 
 module "front::parser";
