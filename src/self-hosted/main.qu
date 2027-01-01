@@ -2,7 +2,6 @@ load "std::io";
 load "std::arena";
 using std::arena;
 
-load "std::heap";
 load "std::string";
 using std::string;
 
@@ -34,39 +33,23 @@ i32 main(i32 argc, **char argv) {
         std::io::eprint("file not found\n");
         return 1;
     }
-    mut u64 cap = 4096;
-    mut str buf = std::heap::heap_malloc(cap) as! str;
-    if (buf == (0 as! str)) {
+    mut string buf = string_empty();
+
+    if (!in.read_all(&in, &buf)) {
         in.close();
+        std::io::eprint("failed to read file\n");
         return 1;
     }
-    mut u64 total = 0;
 
-    while (true) {
-        if (total + 1024 >= cap) {
-            cap = cap * 2;
-            buf = std::heap::heap_realloc(buf as! *void, cap) as! str;
-            if (buf == (0 as! str)) {
-                in.close();
-                return 1;
-            }
-        }
-        i64 n = in.read(((buf as! u64) + total) as! str, (cap - total - 1) as i64);
-        if (n <= 0)
-            break;
-        total += (n as u64);
-    }
     in.close();
-    buf[total] = 0;
 
-    // The same lexing/parsing analysis as before.
-    Lexer l = lexer_init(buf);
+    Lexer l = lexer_init(buf.cstr());
     Parser p = parser_init(l, &r);
+
     *ModuleBody body = parse(&p);
-    if (body == nullptr) {
-        std::heap::heap_free(buf as! *void);
+    if (body == nullptr)
         return 1;
-    }
+
 
     mut i32 errors = 0;
     mut *ErrorNode e = p.err_head;
@@ -88,7 +71,6 @@ i32 main(i32 argc, **char argv) {
 
     std::io::print("statements: ");
     std::io::println(body.count as str);
-    std::heap::heap_free(buf as! *void);
     if (errors > 0)
         return 1;
     return 0;
