@@ -1,6 +1,9 @@
 module "std::streams::ifstream";
 load "std::io::file";
 
+load "std::string";
+using std::string;
+
 struct ifstream {
     mut std::io::file::File file;
 
@@ -18,5 +21,29 @@ struct ifstream {
 
     i64 read(str buffer, i64 len) {
         return file.read(buffer, len);
+    }
+    bool read_all(mut &ifstream in, mut &string out) {
+        u64 chunk = 4096;
+
+        while (true) {
+            if (!out.reserve(out.len + chunk))
+                return false;
+
+            out.data[out.len] = 0;
+
+            str dst = ((out.data as! u64) + out.len) as! str;
+            i64 n = in.read(dst, chunk as i64);
+
+            if (n < 0)
+                return false;
+
+            if (n == 0)
+                return true;
+
+            out.len += n as u64;
+            out.data[out.len] = 0;
+        }
+
+        return true;
     }
 };
