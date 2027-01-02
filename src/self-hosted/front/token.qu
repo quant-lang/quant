@@ -1,7 +1,7 @@
 load "std::types";
 using std::types;
 
-load "utils::logger";
+load "../utils/logger";
 using utils::logger;
 
 module "front::token";

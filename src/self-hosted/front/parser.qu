@@ -24,8 +24,8 @@ using front::ast;
 load "lexer";
 using front::lexer;
 
-load "../utils/ctype";
-using utils::ctype;
+load "std::ctype";
+using std::ctype;
 
 load "../utils/escape";
 using utils::escape;
